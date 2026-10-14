@@ -1,0 +1,86 @@
+video:
+  global_fps: 1.0
+  sample_fps: 3.0
+  # Only slow full-frame scans while IDs, ROI, and recent numeric evidence are valid.
+  tracked_global_interval_seconds: 10.0
+  scene_change_threshold: 8.0
+ocr:
+  detection_model: PP-OCRv5_mobile_det
+  recognition_model: PP-OCRv5_mobile_rec
+  roi_recognition_model: en_PP-OCRv3_mobile_rec
+  cpu_threads: 4
+  enable_mkldnn: true
+  min_confidence: 0.5
+  unit_min_confidence: 0.3
+  roi_scale: 2.0
+  unit_memory_seconds: 2.0
+  fallback_interval_seconds: 1.0
+  # Reuse geometry only; recognize current pixels at every 3 FPS sample.
+  roi_detection_interval_seconds: 2.0
+  numeric_edge_check: true
+  numeric_edge_search_heights: 0.8
+  # 单位字母比数字矮，这里必须排除单位，否则会被误当成"漏掉的一位数字"。
+  # 0.5 太低：295e 的单位 g 落在 0.500~0.577，会全部漏过并被判为"读数不完整"而丢弃。
+  # 0.62 落在单位（0.500~0.577）与真数字（0.652~0.673）之间。
+  # 见 app-ui/edge-fix/README.md（实测 295e 4/9 -> 9/9，63bb 全部指标不变）。
+  numeric_edge_min_height_ratio: 0.62
+  numeric_edge_max_gap_heights: 0.65
+  numeric_edge_crop_padding_heights: 0.06
+  # Geometry only: every reused unit region is recognized from current pixels.
+  unit_geometry_seconds: 10.0
+locator:
+  min_hits: 3
+  association_iou: 0.2
+  lost_seconds: 5.0
+  switch_margin: 5.0
+  right_padding: 0.65
+  preserve_extent: true
+identity:
+  min_votes: 2
+  allow_asr_fallback: false
+  patterns:
+    balance_id:
+      - '(?<![A-Z0-9])F\d{2,8}(?![A-Z0-9])'
+    operator_id:
+      - '(?<![A-Z0-9])JY\d{2,8}(?![A-Z0-9])'
+      - '(?<![A-Z0-9])(?:GY|RY|YG|OP)\d{2,8}(?![A-Z0-9])'
+stability:
+  # Small last-digit fluctuations are stable; report an observed sample only.
+  # Select the display lasting longest in the latest stable window; ties use latest.
+  require_identical_display: false
+  window_seconds: 3.0
+  stable_seconds: 3.0
+  threshold_g: 0.0
+  max_digit_fluctuation: 2
+  mad_multiplier: 3.0
+  max_outlier_ratio: 0.3
+  min_valid_ratio: 0.7
+  max_gap_seconds: 0.8
+asr:
+  model: models/faster-whisper-small
+  language: zh
+  cpu_threads: 4
+  beam_size: 5
+  vad_filter: true
+  initial_prompt: '天平校验。100克第一次称量，50克第二次称量，20克第三次称量，毫克。'
+  merge_gap_seconds: 1.5
+  min_event_seconds: 0.5
+matching:
+  # 实测 14/14 条稳定平台都在语音**之前**开始，平台终点也只到语音后 4~7 秒；
+  # 匹配真正取用的是"稳定确认点"，离语音仅 0~+2.8 秒。
+  # 原 after_seconds=30 是按"语音先发出、称量动作随后"的假设配的，方向反了。
+  # 离线重跑 13d9/295e/63bb 三段全片：after 从 30 收到 3 秒，逐条结果完全一致。
+  # 另：最后一条语音事件没有"下一个中点"约束，此时 after 是唯一的后侧边界。
+  before_seconds: 15.0
+  after_seconds: 5.0
+  ambiguity_margin_seconds: 1.0
+  max_relative_weight_difference: 0.5
+  ignore_unloaded_zero: true
+  zero_tolerance_digits: 2
+time:
+  timezone: Asia/Shanghai
+  opening_seconds: 30.0
+  spoken_time_reference: utterance
+  conflict_tolerance_seconds: 5.0
+debug:
+  image_interval_seconds: 5.0

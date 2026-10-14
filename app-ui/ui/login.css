@@ -1,0 +1,125 @@
+/* 登录 / 初始化页面。依赖 style.css 里的设计变量。 */
+
+.auth-body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--nav-bg);
+  color: var(--nav-text-on);
+  font-family: var(--sans);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 18px;
+}
+
+.auth-wrap { width: 100%; max-width: 404px; }
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 18px;
+  padding-left: 2px;
+}
+
+.auth-brand .brand-mark {
+  width: 34px; height: 34px;
+  display: grid; place-items: center;
+  border-radius: 8px;
+  background: var(--nav-accent);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.auth-brand .brand-text { display: flex; flex-direction: column; line-height: 1.32; }
+.auth-brand .brand-text b { font-size: 14px; font-weight: 600; color: var(--nav-text-on); }
+.auth-brand .brand-text i { font-size: 11.5px; font-style: normal; color: var(--nav-group); }
+
+.auth-card {
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 12px;
+  padding: 24px 24px 20px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .32);
+}
+
+.auth-pane h1 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
+.auth-sub { margin: 0 0 18px; color: var(--ink-3); font-size: 12.5px; line-height: 1.65; }
+.auth-sub b { color: var(--ink-2); }
+
+.auth-card form { display: flex; flex-direction: column; gap: 13px; }
+
+.auth-card .field > span { color: var(--ink-3); font-size: 11.5px; }
+
+.auth-card input[type="text"],
+.auth-card input[type="password"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: var(--ink);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.auth-card input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.auth-card input::placeholder { color: var(--ink-4); }
+
+/* .field-hint 是全局样式，定义在 style.css 里（人员与权限页面也用同一套）。 */
+
+.btn-block { width: 100%; justify-content: center; padding: 9px; font-size: 13px; margin-top: 3px; }
+
+.auth-card .notice { margin: 0; }
+
+.auth-foot {
+  margin: 16px 0 0;
+  padding-top: 13px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--ink-4);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.auth-foot code,
+.auth-sub code {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--idle-bg);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  color: var(--ink-2);
+}
+
+.auth-meta {
+  margin: 16px 0 0;
+  text-align: center;
+  color: var(--nav-group);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.auth-meta .live {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, .18);
+}
+
+/* 登录按钮忙碌态 */
+.btn.is-busy { pointer-events: none; opacity: .7; }
+
+@media (max-width: 420px) {
+  .auth-card { padding: 20px 17px 16px; }
+  .auth-pane h1 { font-size: 16px; }
+}

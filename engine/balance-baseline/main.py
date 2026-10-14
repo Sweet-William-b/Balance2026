@@ -1,0 +1,352 @@
+"""MP4 -> automatic display ROI + robust plateaus + timed speech events."""
+import argparse
+import csv
+from src.json_utils import dumps as json_dumps
+import math
+import os
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent
+CACHE = ROOT.parent / ".cache"
+(CACHE / "tmp").mkdir(parents=True, exist_ok=True)
+for name, subdir in (
+    ("PADDLE_PDX_CACHE_HOME", "paddlex"), ("HF_HOME", "huggingface"),
+    ("MODELSCOPE_CACHE", "modelscope"), ("XDG_CACHE_HOME", ""),
+    ("TMPDIR", "tmp"), ("PIP_CACHE_DIR", "pip"), ("PYTHONPYCACHEPREFIX", "pycache"),
+):
+    os.environ.setdefault(name, str(CACHE / subdir))
+os.environ.setdefault("PADDLE_PDX_MODEL_SOURCE", "bos")
+
+
+def write_json(path, data):
+    path.write_text(json_dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+
+
+def progress(message):
+    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+
+def global_scan_interval(video_config, identities, active, last_reading_at, timestamp, scene_changed):
+    normal = 1 / video_config["global_fps"]
+    if (active and all(identities.values()) and not scene_changed
+            and timestamp - last_reading_at <= 1 / video_config["sample_fps"] + 0.1):
+        return max(normal, video_config.get("tracked_global_interval_seconds", normal))
+    return normal
+
+
+def needs_gray_retry(reading, last_unit, unit_at, timestamp, config):
+    recent_unit = (config.get("roi_detection_interval_seconds", 0) > 0 and last_unit
+                   and timestamp - unit_at <= config["unit_memory_seconds"])
+    return (reading is None or "." not in reading["corrected_ocr"]
+            or (reading["unit"] is None and not recent_unit))
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--video", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--config", type=Path, default=ROOT / "config/default.yaml")
+    parser.add_argument("--max-seconds", type=float, help="Short smoke test; omit for the complete video")
+    parser.add_argument("--skip-asr", action="store_true", help="Visual-only diagnostic")
+    args = parser.parse_args()
+    if not args.video.is_file():
+        parser.error("Video file does not exist")
+    if args.max_seconds is not None and args.max_seconds <= 0:
+        parser.error("--max-seconds must be positive")
+    return args
+
+
+def prepare_device(device):
+    if device == "cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        return
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
+    # The GPU wheel's runtime libraries live inside this Conda environment.
+    site = Path(sys.prefix) / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    dirs = sorted(site.glob("nvidia/*/lib")) + [site / "paddle/libs"]
+    current = os.environ.get("LD_LIBRARY_PATH", "").split(":")
+    missing = [str(p) for p in dirs if p.is_dir() and str(p) not in current]
+    if missing:
+        os.environ["LD_LIBRARY_PATH"] = ":".join(missing + [p for p in current if p])
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+def run(args):
+    wall_started = time.perf_counter()
+    progress(f"开始处理：{args.video.name}；设备：{args.device}。正在加载识别依赖……")
+    prepare_device(args.device)
+    import cv2
+    import numpy as np
+    import yaml
+    from src.video import metadata, sample_frames, extract_audio
+    from src.ocr import OCR
+    from src.reading_parser import candidates, parse_reading, prefer_reading, attach_current_unit
+    from src.display_locator import DisplayLocator, iou
+    from src.id_recognizer import CardIdentityRecognizer
+    from src.stability import StabilityDetector
+    from src.event_parser import parse_events
+    from src.matcher import match_events
+    from src.time_origin import resolve_time_origin, annotate_times
+
+    started = time.perf_counter()
+    config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    fps, global_fps = config["video"]["sample_fps"], config["video"]["global_fps"]
+    if not (0 < global_fps <= fps):
+        raise ValueError("Require 0 < global_fps <= sample_fps")
+    if config["stability"]["window_seconds"] <= 0 or config["stability"]["stable_seconds"] < 0:
+        raise ValueError("Invalid stability window duration")
+    progress("[1/5] 读取视频信息……")
+    meta = metadata(args.video)
+    duration = meta["duration"]
+    if args.max_seconds is not None:
+        duration = min(duration, args.max_seconds)
+    progress(f"视频全长 {meta['duration']:.1f} 秒；本次处理 {duration:.1f} 秒；"
+             f"音轨：{'有' if meta['has_audio'] else '无'}。")
+    if not args.skip_asr and meta["has_audio"]:
+        path = Path(config["asr"]["model"])
+        path = path if path.is_absolute() else ROOT / path
+        if not (path / "model.bin").is_file():
+            raise FileNotFoundError(f"ASR model missing: {path}; run scripts/download_asr.py")
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("debug", "detected_rois"):
+        (out / name).mkdir(exist_ok=True)
+    write_json(out / "config.json", config)
+
+    progress("[2/5] 加载全图 OCR 模型，首次初始化可能较慢……")
+    model_started = time.perf_counter()
+    ocr = OCR(config["ocr"], args.device)
+    progress("[2/5] 加载局部读数 OCR 模型……")
+    roi_ocr = OCR({**config["ocr"], "recognition_model": config["ocr"]["roi_recognition_model"],
+                   "recognition_min_width": config["ocr"].get("roi_recognition_min_width")}, args.device)
+    model_seconds = time.perf_counter() - model_started
+    locator = DisplayLocator(config["locator"])
+    ids = CardIdentityRecognizer(config["identity"]["patterns"], config["identity"]["min_votes"])
+    detector = StabilityDetector(config["stability"], fps)
+    ocfg = config["ocr"]
+    last_global, last_image, last_fallback = -float("inf"), -float("inf"), -float("inf")
+    last_unit, unit_at, previous_track = None, -float("inf"), None
+    last_reading_at, global_image = -float("inf"), None
+    rows, global_calls, roi_calls = [], 0, 0
+    timings = {}
+    gray_seconds, gray_calls, write_seconds = 0.0, 0, 0.0
+    visual_started = time.perf_counter()
+    last_progress = visual_started - 5
+    progress("[3/5] 开始逐帧 OCR 和稳定示值检测；百分比仅表示视频画面处理进度。")
+    fields = ["timestamp", "roi", "track_id", "raw_ocr", "corrected_ocr", "value", "unit",
+              "display_value", "display_decimal_places", "value_g", "resolution_g",
+              "unit_source", "stable", "stable_value_g", "stable_display_value",
+              "inlier", "confidence", "ocr_variant", "reading_issue", "stability_reset_reason",
+              "datetime", "time_source", "time_precision", "time_status"]
+    with (out / "debug/raw_ocr.jsonl").open("w", encoding="utf-8") as raw_file, \
+            (out / "timeline.csv").open("w", encoding="utf-8-sig", newline="") as timeline:
+        writer = csv.DictWriter(timeline, fieldnames=fields)
+        writer.writeheader()
+        for timestamp, frame in sample_frames(args.video, fps, args.max_seconds, timings):
+            debug = {"timestamp": timestamp}
+            thumbnail = cv2.cvtColor(cv2.resize(frame, (64, 64)), cv2.COLOR_BGR2GRAY)
+            scene_changed = global_image is not None and float(cv2.absdiff(thumbnail, global_image).mean()) > config["video"].get("scene_change_threshold", 8.0)
+            global_interval = global_scan_interval(config["video"], ids.result(), locator.active is not None,
+                                                   last_reading_at, timestamp, scene_changed)
+            if timestamp + 1e-6 >= last_global + global_interval:
+                items = ocr.read(frame)
+                global_calls += 1
+                found = candidates(items, ocfg["min_confidence"], ocfg["unit_min_confidence"], allow_unitless_integer=True)
+                found = [c for c in found if c["unit"] or any(ch in c["raw_ocr"] for ch in ".,")
+                         or (locator.active and iou(c["number_bbox"], locator.active["bbox"]) >= config["locator"]["association_iou"])]
+                ids.observe(items, timestamp)
+                locator.observe(found, timestamp, frame.shape)
+                debug.update(global_ocr=items, global_candidates=found)
+                last_global = timestamp
+                global_image = thumbnail
+            roi = locator.roi(frame.shape)
+            track_id = locator.active["id"] if locator.active else None
+            if track_id != previous_track:
+                detector.reset()
+                last_unit, unit_at = None, -float("inf")
+                previous_track = track_id
+            if locator.active and locator.active["candidate"]["unit"] and locator.active["last"] == timestamp:
+                last_unit, unit_at = locator.active["candidate"]["unit"], timestamp
+            selected, local, variant, crop = None, [], "none", None
+            if roi is not None:
+                x1, y1, x2, y2 = roi
+                crop = frame[y1:y2, x1:x2]
+                scale = ocfg["roi_scale"]
+                enlarged = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                local = roi_ocr.read_tracked(enlarged, timestamp, roi, scale, track_id,
+                                            force_detection=scene_changed,
+                                            allow_unitless=bool(last_unit and timestamp - unit_at <= ocfg["unit_memory_seconds"]))
+                roi_calls += 1
+                local_candidates = candidates(local, ocfg["min_confidence"], ocfg["unit_min_confidence"], allow_unitless_integer=True)
+                # Rank against the automatically discovered numeric anchor, not a fixed image location.
+                anchor = locator.active["bbox"]
+                def rank(c):
+                    box = c["number_bbox"]
+                    cx, cy = (box[0]+box[2])/2/scale+x1, (box[1]+box[3])/2/scale+y1
+                    return abs(cx-(anchor[0]+anchor[2])/2) + abs(cy-(anchor[1]+anchor[3])/2)
+                if local_candidates:
+                    selected = min(local_candidates, key=rank)
+                    variant = "color"
+                if needs_gray_retry(selected, last_unit, unit_at, timestamp, ocfg) and timestamp - last_fallback >= ocfg["fallback_interval_seconds"]:
+                    gray = cv2.cvtColor(enlarged, cv2.COLOR_BGR2GRAY)
+                    gray_started = time.perf_counter()
+                    fallback = roi_ocr.read(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
+                    gray_seconds += time.perf_counter() - gray_started
+                    gray_calls += 1
+                    roi_calls += 1
+                    found = candidates(fallback, ocfg["min_confidence"], ocfg["unit_min_confidence"], allow_unitless_integer=True)
+                    debug["gray_ocr"] = fallback
+                    if found:
+                        alternative = min(found, key=rank)
+                        if prefer_reading(selected, alternative):
+                            selected, local, variant = alternative, fallback, "gray"
+                            roi_ocr.remember_regions(fallback, timestamp, roi, scale, track_id)
+                        elif (selected["unit"] is None and alternative["unit"] is not None
+                              and iou(selected["number_bbox"], alternative["number_bbox"]) >= config["locator"]["association_iou"]):
+                            selected = attach_current_unit(selected, alternative)
+                    last_fallback = timestamp
+                if selected:
+                    def to_global(box):
+                        return [box[0]/scale+x1, box[1]/scale+y1, box[2]/scale+x1, box[3]/scale+y1]
+                    consistent = locator.track_reading({**selected, "bbox": to_global(selected["bbox"]),
+                                                       "number_bbox": to_global(selected["number_bbox"])}, timestamp)
+                    if not consistent:
+                        selected = None
+                if selected and selected["unit"]:
+                    last_unit, unit_at = selected["unit"], timestamp
+                    unit_source = selected.get("unit_recognition_source", "ocr")
+                elif selected and last_unit and timestamp - unit_at <= ocfg["unit_memory_seconds"]:
+                    selected = {**selected, **parse_reading(selected["raw_ocr"], last_unit)}
+                    unit_source = "recent_same_roi"
+                else:
+                    unit_source = "unknown"
+            else:
+                unit_source = "unknown"
+            row = dict(timestamp=round(timestamp, 6), roi=roi, track_id=track_id,
+                       raw_ocr="", corrected_ocr="", value=None, unit=None,
+                       display_value=None, display_decimal_places=None,
+                       value_g=None, resolution_g=None, confidence=0.0,
+                       unit_source=unit_source, ocr_variant=variant,
+                       reading_issue=("numeric_crop_incomplete" if selected is None and
+                                      any(item.get("numeric_crop_incomplete") for item in local) else None))
+            if selected:
+                for key in ("raw_ocr", "corrected_ocr", "value", "unit", "display_value",
+                            "display_decimal_places", "value_g", "resolution_g", "confidence"):
+                    row[key] = selected[key]
+            detector.observe(row)
+            if row["value"] is not None and "." in row["corrected_ocr"]:
+                last_reading_at = timestamp
+            rows.append(row)
+            debug.update(roi=roi, track_id=track_id, roi_ocr=local, reading=row)
+            debug["global_scan_interval_seconds"] = global_interval
+            write_started = time.perf_counter()
+            raw_file.write(json_dumps(debug, ensure_ascii=False, allow_nan=False) + "\n")
+            writer.writerow({**row, "roi": json_dumps(roi)})
+            if timestamp - last_image >= config["debug"]["image_interval_seconds"]:
+                annotated = frame.copy()
+                for item in debug.get("global_ocr", []):
+                    polygon = np.asarray(item["polygon"], dtype="int32")
+                    cv2.polylines(annotated, [polygon], True, (0, 255, 0), 1)
+                if roi:
+                    cv2.rectangle(annotated, (roi[0], roi[1]), (roi[2], roi[3]), (0, 0, 255), 2)
+                    cv2.imwrite(str(out / "detected_rois" / f"{timestamp:09.3f}.jpg"), crop)
+                cv2.imwrite(str(out / "debug" / f"{timestamp:09.3f}.jpg"), annotated)
+                last_image = timestamp
+            write_seconds += time.perf_counter() - write_started
+            now = time.perf_counter()
+            if now - last_progress >= 5:
+                percent = min(100, timestamp / duration * 100) if duration > 0 else 0
+                progress(f"[3/5 OCR] {percent:.1f}% | 视频 {timestamp:.1f}/{duration:.1f} 秒 | "
+                         f"已耗时 {now - visual_started:.0f} 秒 | 采样 {len(rows)} 帧 | "
+                         f"稳定区间 {len(detector.segments)} | 示值 {row['display_value']} {row['unit']}")
+                last_progress = now
+    visual_seconds = time.perf_counter() - visual_started
+    progress(f"[3/5] 画面处理完成，耗时 {visual_seconds:.1f} 秒，接下来处理语音。")
+    segments, asr_info, asr_seconds = [], {}, 0.0
+    if not args.skip_asr and meta["has_audio"]:
+        from src.asr import transcribe_isolated
+        progress("[4/5] 提取音频……")
+        asr_started = time.perf_counter()
+        audio = extract_audio(args.video, out / "debug/audio.wav", args.max_seconds)
+        progress("[4/5] 开始语音识别；加载模型和分析音频时可能暂时没有分段输出。")
+        segments, asr_info = transcribe_isolated(audio, args.config, args.device, ROOT, out / "debug/asr_worker.json")
+        asr_seconds = time.perf_counter() - asr_started
+        progress(f"[4/5] 语音识别完成，共 {len(segments)} 段，耗时 {asr_seconds:.1f} 秒。")
+    else:
+        progress(f"[4/5] 跳过语音识别：{'指定了 --skip-asr' if args.skip_asr else '视频没有音轨'}。")
+    progress("[5/5] 匹配称量事件、解析日期时间并保存结果……")
+    events = parse_events(segments, config["asr"]["merge_gap_seconds"], config["asr"]["min_event_seconds"])
+    measurements = match_events(events, detector.segments, config["matching"], rows, config["stability"])
+    time_origin = resolve_time_origin(meta, segments, config.get("time", {}))
+    annotate_times(time_origin, measurements, events, detector.segments, rows)
+    write_json(out / "time_origin.json", time_origin)
+    # ASR runs after vision; fill absolute dates once its opening evidence is available.
+    with (out / "timeline.csv").open("w", encoding="utf-8-sig", newline="") as timeline:
+        writer = csv.DictWriter(timeline, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({**row, "roi": json_dumps(row["roi"])})
+    warnings = list(time_origin["warnings"])
+    if any(e["timestamp_source"] == "asr_word_after_gap" for e in events):
+        warnings.append("asr_word_alignment_gap_timestamp_approximate")
+    identity = ids.result()
+    vision_identity = identity.copy()
+    identity_sources = {k: "vision_ocr" if v else None for k, v in identity.items()}
+    speech_ids = CardIdentityRecognizer(config["identity"]["patterns"], min_votes=1)
+    for segment in segments:
+        # Preserve the ASR spelling; do not silently change GY into JY.
+        speech_ids.observe([{"text": segment["text"], "confidence": math.exp(segment["avg_logprob"])}], segment["start"])
+    if config["identity"]["allow_asr_fallback"]:
+        for kind, value in speech_ids.result().items():
+            if kind != "balance_id" and identity[kind] is None and value is not None:
+                identity[kind] = value
+                identity_sources[kind] = "asr_unverified"
+                warnings.append(f"{kind}_asr_unverified")
+    write_json(out / "speech_identity_candidates.json", speech_ids.evidence)
+    for kind, value in identity.items():
+        if value is None:
+            warnings.append(f"{kind}_not_found")
+    if args.skip_asr:
+        warnings.append("asr_skipped")
+    elif not meta["has_audio"]:
+        warnings.append("no_audio_stream")
+    elif not events:
+        warnings.append("no_measurement_speech_events")
+    if not detector.segments:
+        warnings.append("no_stable_readings")
+    for filename, data in (("asr_segments.json", segments), ("events.json", events),
+                           ("stable_segments.json", detector.segments), ("identity_candidates.json", ids.evidence)):
+        write_json(out / filename, data)
+    metrics = {"device": args.device, "video": str(args.video.resolve()), "video_metadata": meta,
+               "max_seconds": args.max_seconds, "sampled_frames": len(rows),
+               "global_ocr_calls": global_calls, "roi_ocr_calls": roi_calls, "total_ocr_calls": ocr.calls + roi_ocr.calls,
+               "text_detection_calls": ocr.detection_calls + roi_ocr.detection_calls,
+               "roi_recognition_only_calls": roi_ocr.recognition_calls,
+               "parsed_readings": sum(r["value"] is not None for r in rows),
+               "readings_with_unit": sum(r["value_g"] is not None for r in rows),
+               "stable_segments": len(detector.segments), "speech_events": len(events),
+               "matched_events": sum(r["status"] == "matched" for r in measurements),
+               "visual_seconds": visual_seconds, "asr_seconds": asr_seconds,
+               "model_load_seconds": model_seconds, **timings,
+               "global_ocr_seconds": ocr.seconds,
+               "roi_ocr_seconds": roi_ocr.seconds - gray_seconds,
+               "gray_ocr_seconds": gray_seconds, "gray_ocr_calls": gray_calls,
+               "visual_write_seconds": write_seconds,
+               "wall_seconds": time.perf_counter() - wall_started,
+               "total_seconds": time.perf_counter() - started}
+    write_json(out / "result.json", {**identity, "measurements": measurements,
+                                  "warnings": warnings, "metrics": metrics, "asr_info": asr_info,
+                                  "time_origin": time_origin,
+                                  "identity_sources": identity_sources, "vision_identity": vision_identity,
+                                  "confidence_definition": "OCR score, not calibrated accuracy"})
+    write_json(out / "metrics.json", metrics)
+    print(json_dumps(metrics, ensure_ascii=False, indent=2), flush=True)
+    progress(f"识别完成：匹配 {metrics['matched_events']}/{metrics['speech_events']} 个称量事件；"
+             f"处理耗时 {metrics['total_seconds']:.1f} 秒。结果目录：{out}")
+
+
+if __name__ == "__main__":
+    run(arguments())

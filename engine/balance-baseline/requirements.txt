@@ -1,0 +1,9 @@
+# Install exactly one Paddle engine separately; see README.
+paddleocr==3.3.2
+paddlex==3.3.10
+faster-whisper==1.2.1
+ctranslate2==4.8.2
+numpy==2.2.6
+pandas==2.3.3
+PyYAML==6.0.2
+opencv-contrib-python==4.10.0.84

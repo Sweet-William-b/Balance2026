@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 电子天平日常校验</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="login.css">
+</head>
+<body class="auth-body">
+
+<main class="auth-wrap">
+
+  <div class="auth-brand">
+    <span class="brand-mark" aria-hidden="true">衡</span>
+    <span class="brand-text">
+      <b>电子天平日常校验</b>
+      <i>视频分析系统</i>
+    </span>
+  </div>
+
+  <div class="auth-card" id="auth-card" data-mode="login">
+
+    <!-- ══ 初始化：创建第一个管理员 ══════════════════════════ -->
+    <section class="auth-pane" id="pane-setup" hidden>
+      <h1>首次使用 · 创建管理员</h1>
+      <p class="auth-sub">
+        系统还没有任何账户。请创建第一个<b>系统管理员</b>，之后由他建立校验人员和复核确认人员的账户。
+      </p>
+
+      <form id="form-setup" autocomplete="off" novalidate>
+        <label class="field">
+          <span>登录名</span>
+          <input id="setup-login" name="loginName" type="text" required
+                 autocomplete="username" placeholder="例如 zhangwei">
+          <small class="field-hint">3~32 位，以字母开头，可用字母、数字、下划线、小数点</small>
+        </label>
+        <label class="field">
+          <span>姓名</span>
+          <input id="setup-name" name="displayName" type="text" required
+                 autocomplete="name" placeholder="真实姓名，会出现在记录上">
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="setup-password" name="password" type="password" required
+                 autocomplete="new-password" placeholder="至少 8 位">
+          <small class="field-hint" id="setup-password-hint"></small>
+        </label>
+        <label class="field">
+          <span>确认密码</span>
+          <input id="setup-password2" name="password2" type="password" required
+                 autocomplete="new-password" placeholder="再输入一次">
+        </label>
+
+        <p class="notice is-hidden" id="setup-notice" role="alert"></p>
+
+        <button class="btn btn-primary btn-block" id="btn-setup" type="submit">
+          创建管理员并进入系统
+        </button>
+      </form>
+
+      <p class="auth-foot">
+        初始化只能在服务器本机（<code>127.0.0.1</code>）完成，以免内网里有人抢先建号。
+      </p>
+    </section>
+
+    <!-- ══ 登录 ═══════════════════════════════════════════════ -->
+    <section class="auth-pane" id="pane-login">
+      <h1>登录</h1>
+      <p class="auth-sub">请使用系统管理员分配的账户登录。</p>
+
+      <form id="form-login" autocomplete="off" novalidate>
+        <label class="field">
+          <span>登录名</span>
+          <input id="login-name" name="loginName" type="text" required
+                 autocomplete="username" autofocus>
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="login-password" name="password" type="password" required
+                 autocomplete="current-password">
+        </label>
+
+        <p class="notice is-hidden" id="login-notice" role="alert"></p>
+
+        <button class="btn btn-primary btn-block" id="btn-login" type="submit">登录</button>
+      </form>
+
+      <p class="auth-foot" id="login-foot">
+        忘记密码请联系系统管理员重置。
+      </p>
+    </section>
+
+    <!-- ══ 不能从这台机器初始化 ══════════════════════════════ -->
+    <section class="auth-pane" id="pane-blocked" hidden>
+      <h1>需要先初始化</h1>
+      <p class="auth-sub">
+        本系统还没有任何账户，但初始化只能在<b>服务器本机</b>进行。
+      </p>
+      <p class="notice is-warn">
+        请到服务器上打开 <code>http://127.0.0.1:8770/</code> 完成初始化，
+        之后再回到这台机器登录。
+      </p>
+    </section>
+
+  </div>
+
+  <p class="auth-meta">
+    <span class="live"></span>实验室内网 · 数据留存在本机
+  </p>
+
+</main>
+
+<script src="login.js"></script>
+</body>
+</html>
