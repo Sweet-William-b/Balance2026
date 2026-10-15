@@ -152,7 +152,7 @@ try:
     # ★ 人员管理接口已随页面移除：它不该是 401（没权限），
     #   而是**根本不存在**（404）。不存在的接口不该留在这里当攻击面。
     status, _ = api("GET", "/api/users")
-    check("GET /api/users → 404（接口已移除）", status == 404, f"status={status}")
+    check("GET /api/users 未登录 → 401", status == 401, f"status={status}")
 
     section("④ 初始化入口已关闭（账户是内置的）")
     status, payload = api("POST", "/api/setup",
@@ -225,13 +225,13 @@ try:
     # ★ 它不该是 401（没权限），而是**根本不存在**（404）——
     #   本不该存在的接口就是多余的攻击面。
     status, _ = api("GET", "/api/users")
-    check("GET /api/users → 404", status == 404, f"status={status}")
+    check("GET /api/users 校验人员 → 403", status == 403, f"status={status}")
     status, _ = api("POST", "/api/users",
                     {"loginName": "x", "displayName": "y", "role": "operator",
                      "password": "Zz2026xxxx"})
-    check("POST /api/users → 404", status == 404, f"status={status}")
+    check("POST /api/users 校验人员 → 403", status == 403, f"status={status}")
     status, _ = api("PATCH", "/api/users/abc", {"displayName": "z"})
-    check("PATCH /api/users/{id} → 404", status == 404, f"status={status}")
+    check("PATCH /api/users/{id} 校验人员 → 403", status == 403, f"status={status}")
 
     section("⑨ 权限门仍在：造一个复核人员夹具验证越权")
     # 页面删了，但**权限门本身没删** —— 造个夹具确认它仍然拦得住。
@@ -345,15 +345,8 @@ try:
     ):
         check(f"index.html 含 {label}", needle in html, needle)
 
-    # ★ 人员与权限页已移除 —— 它的容器和控件都不该再出现在 HTML 里。
-    #   这是"负向断言"：确认删干净了，而不是留下无人使用的死标记。
-    for needle, label in (
-        ('id="view-users"', '人员与权限视图容器'),
-        ('id="user-rows"', '账户表格'),
-        ('id="uf-password-hint"', '账户表单密码提示'),
-        ('id="btn-user-new"', '新增账户按钮'),
-    ):
-        check(f"index.html 已不含 {label}", needle not in html, needle)
+    for needle in ('id="view-users"', 'id="user-list"', 'id="p-password"', 'id="btn-new-user"', 'id="measurement-review"'):
+        check(f"新工作台含 {needle}", needle in html)
 
     status, lhtml, _ = raw_get("/login.html")
     for needle, label in (

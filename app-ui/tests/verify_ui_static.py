@@ -24,7 +24,7 @@ sys.path.insert(0, str(APP))
 UI = APP / "ui"
 
 #: (JS 文件, 对应 HTML)
-PAIRS = (("app.js", "index.html"), ("login.js", "login.html"))
+PAIRS = (("app.js", "index.html"), ("login.js", "login.html"), ("workbench.js", "index.html"), ("review-flow.js", "index.html"), ("record-tools.js", "index.html"))
 
 passed = 0
 failed = 0
@@ -52,6 +52,7 @@ def ids_in_html(text: str) -> set[str]:
 
 def ids_used_in_js(text: str) -> set[str]:
     return (set(re.findall(r"\$\('([^']+)'\)", text))
+            | set(re.findall(r"\bq\('([^']+)'\)", text))
             | set(re.findall(r"getElementById\('([^']+)'\)", text)))
 
 
@@ -84,10 +85,11 @@ section("② HTML 引用的静态文件必须存在")
 for html_name in ("index.html", "login.html"):
     html_path = UI / html_name
     text = html_path.read_text(encoding="utf-8")
-    refs = (re.findall(r'<link[^>]+href="([^"#?]+)"', text)
-            + re.findall(r'<script[^>]+src="([^"#?]+)"', text)
-            + re.findall(r'<img[^>]+src="([^"#?]+)"', text))
+    refs = (re.findall(r'<link[^>]+href="([^"#]+)"', text)
+            + re.findall(r'<script[^>]+src="([^"#]+)"', text)
+            + re.findall(r'<img[^>]+src="([^"#]+)"', text))
     refs = [r for r in refs if not r.startswith(("http://", "https://", "//", "data:"))]
+    refs = [r.split("?", 1)[0] for r in refs]
     missing = [r for r in refs if not (UI / r).is_file()]
     check(f"{html_name} 引用的 {len(refs)} 个文件都存在",
           not missing,

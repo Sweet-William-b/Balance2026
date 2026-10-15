@@ -279,8 +279,7 @@ expect_error("复核人员不能导入视频（403）", ForbiddenError, call,
 
 status, _ = call("GET", "/api/poll", actor=operator)
 check("校验人员可访问 /api/poll", status == 200, f"status={status}")
-status, _ = call("GET", "/api/result", actor=reviewer)
-check("复核人员可访问识别结果（无任务时 404）", status == 404, f"status={status}")
+expect_error("复核人员可访问结果接口，无任务抛 NotFoundError", NotFoundError, call, "GET", "/api/result", actor=reviewer)
 
 after_denied = db.scalar("SELECT COUNT(*) AS n FROM audit_log "
                          "WHERE action = 'access_denied'")
@@ -301,11 +300,11 @@ check("审计时间精确到毫秒（同一秒内可排序）",
       bool(same_second) and "." in same_second[0]["occurred_at"],
       str([r["occurred_at"] for r in same_second]))
 
-section("⑧ 人员管理接口已随页面移除")
-check("/api/users 不在路由表里", api_routes.find_route("GET", "/api/users") is None)
-check("/api/users/{id} 不在路由表里",
-      api_routes.find_route("PATCH", "/api/users/abc") is None)
-expect_error("调用 /api/users 抛 NotFoundError", NotFoundError, call, "GET", "/api/users")
+section("⑧ 人员管理接口随本轮页面恢复，保留角色权限")
+check("人员管理接口要求管理员权限", api_routes.permission_of("GET", "/api/users") == ("user.view",))
+expect_error("校验人员不能访问人员管理", ForbiddenError, call, "GET", "/api/users", actor=operator)
+status, data = call("GET", "/api/users", actor=admin)
+check("管理员可以列出账户", status == 200 and len(data["users"]) >= 3)
 
 section("⑨ 登录成功与失败都留痕（FR-AUD-01）")
 check("审计里有登录成功记录",
