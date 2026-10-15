@@ -116,7 +116,7 @@ def password_problems(password: str, *, login_name: str = "") -> list[str]:
     problems: list[str] = []
     if len(password) < MIN_PASSWORD_LENGTH:
         problems.append(f"至少 {MIN_PASSWORD_LENGTH} 位（当前 {len(password)} 位）")
-    if password.isdigit() or password.isalpha():
+    if not (any(c.isalpha() for c in password) and any(c.isdigit() for c in password)):
         problems.append("需同时包含字母和数字")
     if login_name and password.lower() == login_name.lower():
         problems.append("不能与登录名相同")
@@ -157,11 +157,8 @@ def is_valid_role(role: str) -> bool:
 # --------------------------------------------------------------------------- #
 #: 交付时装好的账户：(登录名, 姓名, 角色)
 #:
-#: ★ 目前只内置**校验人员**。
-#:   管理员和复核确认人员的页面尚未实现，先不建这两个账户 ——
-#:   建了也没有地方用，反而让人以为系统已经完整。
-#:   角色的定义、权限矩阵、菜单结构**都还在**（services/security.py 下半部分），
-#:   等 P5/P6 那两期页面做出来时，往这里加回两行即可。
+#: 仅自动创建校验人员；首位管理员由已登录本机用户显式初始化，
+#: 后续账户由管理员通过人员管理页面维护。
 #:
 #: 姓名字段会出现在正式校验记录上，所以内置的先用角色名占位，
 #: **客户拿到后应当改成真人姓名**。
@@ -169,7 +166,7 @@ SEED_ACCOUNTS: tuple[tuple[str, str, str], ...] = (
     ("operator", "校验人员", "operator"),
 )
 
-#: 三个内置账户的统一初始口令。
+#: 初始账户的公开口令。
 #:
 #: ⚠️ **这是公开的** —— 写在交付文档里，任何拿到产品的人都知道。
 #: 因此它只适合"装完先能进去"这个用途，**装完必须立刻改**。

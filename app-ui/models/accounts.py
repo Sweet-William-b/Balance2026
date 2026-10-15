@@ -22,7 +22,7 @@ STATUSES = ("active", "disabled")
 _USER_COLUMNS = (
     "id, login_name, display_name, role, status, must_change_pwd, "
     "created_at, created_by, updated_at, updated_by, "
-    "disabled_at, disabled_by, last_login_at, failed_login_cnt"
+    "disabled_at, disabled_by, last_login_at, failed_login_cnt, employee_code, department"
 )
 
 
@@ -201,14 +201,15 @@ def revoke_session(db: SQLiteDatabase, token: str) -> None:
     db.execute("UPDATE session SET revoked_at = ? WHERE token = ?", (now_iso(), token))
 
 
-def revoke_sessions_of_user(db: SQLiteDatabase, user_id: str) -> int:
+def revoke_sessions_of_user(db: SQLiteDatabase, user_id: str, *, except_token: str | None = None) -> int:
     """踢掉某人的所有会话。
 
     停用账户时必须调用——否则他手上的旧会话还能继续用。
     """
     return db.execute(
-        "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-        (now_iso(), user_id))
+        "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL "
+        "AND (? IS NULL OR token <> ?)",
+        (now_iso(), user_id, except_token, except_token))
 
 
 def purge_expired_sessions(db: SQLiteDatabase, before_iso: str) -> int:
@@ -220,3 +221,12 @@ def list_sessions(db: SQLiteDatabase, user_id: str) -> list[dict]:
     return db.query(
         "SELECT token, issued_at, expires_at, last_seen_at, client_ip, revoked_at "
         "FROM session WHERE user_id = ? ORDER BY issued_at DESC", (user_id,))
+
+
+def set_details(db, user_id, employee_code, department):
+    db.execute("UPDATE user_account SET employee_code=?,department=? WHERE id=?",
+               (employee_code, department, user_id))
+
+
+def count_admins(db):
+    return int(db.scalar("SELECT COUNT(*) FROM user_account WHERE role='admin'") or 0)

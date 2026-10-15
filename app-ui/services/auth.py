@@ -226,6 +226,7 @@ def change_own_password(
     current_password: str,
     new_password: str,
     client_ip: str | None = None,
+    current_token: str | None = None,
 ) -> None:
     """本人修改密码。必须验证旧密码。"""
     full = accounts_model.find_by_login(db, user["login_name"])
@@ -250,7 +251,7 @@ def change_own_password(
         accounts_model.set_password(db, user["id"], updated_by=user["id"],
                                     must_change_pwd=False, **hash_password(new_password))
         # 改完密码把其它会话全部踢掉，只留当前这台
-        accounts_model.revoke_sessions_of_user(db, user["id"])
+        accounts_model.revoke_sessions_of_user(db, user["id"], except_token=current_token)
         audit.record(db, action="config_change", actor=user, client_ip=client_ip,
                      target_type="user_account", target_id=user["id"],
                      detail="修改本人密码，其它设备上的会话已失效")

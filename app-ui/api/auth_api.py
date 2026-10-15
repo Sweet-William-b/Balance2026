@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from services import accounts as accounts_service, auth, security
 from services.errors import AuthError, ForbiddenError
+from models import accounts as people
 
 from .request import Request
 
@@ -53,6 +54,7 @@ def session(request: Request) -> tuple[int, dict]:
         # ★ 还在用公开的初始口令 → 前端持续提示。
         #   选择了"不强制修改"，那就得让这个风险一直可见。
         "usingDefaultPassword": using_default,
+        "bootstrapAdminAllowed": request.is_local and people.count_admins(db) == 0,
         # ★ 完整的左侧目录：所有角色看到的条目完全相同，
         #   无权限的带 enabled=false —— 前端据此置灰，而不是隐藏。
         "menu": security.build_menu(user.get("role", "")),
@@ -127,5 +129,6 @@ def change_password(request: Request) -> tuple[int, dict]:
         current_password=request.need_str("currentPassword", label="当前密码"),
         new_password=request.need_str("newPassword", label="新密码"),
         client_ip=request.client_ip,
+        current_token=request.token,
     )
     return 200, {"ok": True}
