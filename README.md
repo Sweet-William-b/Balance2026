@@ -55,7 +55,7 @@
 
 **把校验过程录下来，让程序自己读。**
 
-一次典型的校验录像长这样：操作员依次放上 200 g × 3 次、50 g × 3 次、10 g × 3 次共九个砝码，每次天平示值稳定几秒。系统输入这段录像，输出：
+一次典型的校验录像长这样：操作员依次放上 200 g × 3 次、50 g × 3 次、10 g × 3 次，共九次称量，每次天平示值稳定几秒。系统输入这段录像，输出：
 
 - **九次示值** —— 每次的原始显示值、单位、换算后的克数
 - **测量时间** —— 逐次时间，以及它在视频时间轴上的位置
@@ -148,7 +148,7 @@
 
 ## 四、功能状态
 
-修改与验证详见 [首批优化记录](OPTIMIZATION_2026-10-15.md)、[第二批优化记录](OPTIMIZATION_ROUND2_2026-10-15.md)、[第三批优化记录](OPTIMIZATION_ROUND3_2026-10-15.md) 和 [第三批复查修复记录](REVIEW_ROUND3_FIXES_2026-10-15.md)。第三批完成组合查询、正式 PDF 导出与管理员审计查询归档；复查已修复审计业务内容越权、筛选显示、历史姓名和分页性能问题。历史趋势和备份恢复界面仍待实现。
+当前已实现校验、复核锁定、受控更正、组合查询、正式 PDF 导出和管理员审计查询。历史趋势和备份恢复界面仍待实现。安装、使用和开发说明统一维护在本文件；历史分析与修复过程可通过 Git 提交记录追溯。
 
 ### 已完成
 
@@ -165,8 +165,8 @@
 | **复核闭环** | 校验电子提交、退回及重提、复核确认锁定；待复核修改需说明并重新提交；更正申请经批准建立关联新草稿 |
 | **组合查询** | 记录按全部/单台/多台天平、校验日期、人员、测量结论、状态组合筛选和分页；校验人员只查询自己的记录，复核人员查询已提交及待核实记录 |
 | **正式 PDF** | 复核人员在已确认记录详情导出；原始字符串、实际单位、九次时间、限值、结论及双方电子确认取自锁定数据；中文字体嵌入、长内容分页、文件索引及 SHA-256；失败留痕且可重试 |
-| **审计日志** | 管理员按人员、日期、动作、结果、对象筛选，查看详情并将完整筛选结果归档为 JSON；敏感凭据字段隐去，日志禁止改删 |
-| **回归测试** | 14 个应用测试脚本；覆盖迁移、权限、精确边界、复核状态机、真实 HTTP、PDF 失败重试及真实浏览器下载。28 项引擎测试在前批已通过，本批未修改识别引擎 |
+| **审计日志** | 管理员按人员、日期、动作、结果、对象筛选，查看详情并将完整筛选结果归档为 JSON；业务内容按权限裁剪，凭据隐去，原始日志禁止改删 |
+| **回归测试** | 14 个应用测试脚本、28 项引擎测试；覆盖迁移、权限、精确边界、复核状态机、真实 HTTP、PDF 失败重试及浏览器下载 |
 
 ### 开发中
 
@@ -182,9 +182,11 @@
 | 目录项 | 管理员 | 校验人员 | 复核人员 |
 |---|:---:|:---:|:---:|
 | 工作台概览 / 新建校验 / 我的记录 | — | **可用** | — |
-| 待复核记录 / 全部记录 / 历史趋势 | — | — | **可用** |
+| 待复核记录 / 全部记录 | — | — | **可用** |
+| 历史趋势 | — | — | 预留，未实现 |
 | 天平清单 | — | — | 可用 |
-| 人员与权限 / 审计日志 / 备份与恢复 | **可用** | — | — |
+| 人员与权限 / 审计日志 | **可用** | — | — |
+| 备份与恢复界面 | 预留，未实现 | — | — |
 
 （`—` = 显示但置灰并标注「不可用」）
 
@@ -201,7 +203,7 @@
 | **语音** | faster-whisper 1.2.1（CTranslate2 4.8.2） | 比原版 whisper 快数倍，CPU 上也能跑 |
 | **视频** | ffmpeg / ffprobe | 元信息读取与音频抽取 |
 | **数值** | NumPy 2.2.6 / OpenCV 4.10.0 | |
-| **测试** | 自研脚本（标准库断言风格） | 无 pytest 依赖，命令即跑 |
+| **测试** | 应用回归脚本 / unittest；引擎 pytest；浏览器 Playwright | 按测试类型安装开发依赖 |
 
 **模型**：
 
@@ -350,30 +352,41 @@ Balance2026\                          ← 仓库根，也是完整包的根
 │   ├── start-server.cmd              ASCII 包装，绕过执行策略
 │   ├── ui\                           前端
 │   │   ├── index.html  app.js  style.css
+│   │   ├── workbench.js  review-flow.js  record-tools.js
 │   │   └── login.html  login.js  login.css  favicon.svg
 │   ├── api\                          接口层
 │   │   ├── routes.py                 路由表 + 权限门
 │   │   ├── request.py                与 http.server 解耦的请求对象
 │   │   ├── auth_api.py
-│   │   └── recognition_api.py
+│   │   ├── recognition_api.py
+│   │   └── workbench_api.py             人员、台账、记录、复核与导出
 │   ├── services\                     业务层
 │   │   ├── security.py               权限矩阵 + 菜单结构 + 初始账户
 │   │   ├── auth.py                   登录 / 会话 / 初始化
-│   │   ├── accounts.py               内置账户播种
+│   │   ├── accounts.py               账户播种、人员管理与密码重置
+│   │   ├── catalog.py                受控天平与砝码台账
+│   │   ├── records.py  recognition.py  九次证据与识别任务
+│   │   ├── rules.py  workflow.py      判定、复核锁定与受控更正
+│   │   ├── record_query.py  assessment_batch.py
+│   │   ├── pdf_export.py  audit_query.py
 │   │   ├── audit.py                  审计写入
 │   │   └── errors.py
 │   ├── models\                       数据访问层
 │   │   ├── accounts.py
+│   │   ├── catalog.py  records.py
 │   │   └── audit.py
 │   ├── db\                           数据库
-│   │   ├── schema.sql                17 张表（数据库无关的标准 SQL）
-│   │   ├── triggers.sqlite.sql       8 个加固触发器
+│   │   ├── schema.sql                v1 初始结构
+│   │   ├── 002_workbench.sql  003_review.sql   迁移后共 21 张表
+│   │   ├── triggers*.sqlite.sql      共 20 个保护触发器
 │   │   ├── connection.py             唯一出现 PRAGMA 的地方
 │   │   ├── migrate.py                版本化迁移
 │   │   └── verify_*.py               回归测试
+│   ├── requirements.txt             应用运行依赖（PDF）
+│   ├── requirements-dev.txt         应用开发依赖
 │   └── tests\                        回归测试
 │       ├── run_all.py                一键跑全部
-│       └── verify_*.py
+│       └── verify_*.py  test_*.py  ui_*.js  ui_*.cjs
 │
 ├── recognition-api\                  引擎调用封装
 │   └── recognition_api\
@@ -383,17 +396,18 @@ Balance2026\                          ← 仓库根，也是完整包的根
     └── balance-baseline\
         ├── main.py                   引擎入口
         ├── service.py                内部 HTTP 任务接口（可选）
-        ├── src\                      13 个模块
+        ├── src\                      识别、匹配与任务模块
         │   ├── ocr.py                双路 OCR
         │   ├── display_locator.py    天平屏幕定位与跟踪
         │   ├── reading_parser.py     示值解析（原始值 / 单位 / 位数）
         │   ├── stability.py          稳定区间检测
         │   ├── event_parser.py       语音事件解析
         │   ├── matcher.py            事件与区间匹配
+        │   ├── measurement_plan.py   受控砝码计划与九次视觉候选
         │   ├── time_resolver.py      时间轴解析
         │   └── ...
         ├── config\default.yaml       参数
-        ├── scripts\                  批处理与模型下载工具
+        ├── scripts\                  性能基准与视觉计划回归工具
         └── tests\                    引擎自身的测试
 ```
 
@@ -406,8 +420,8 @@ Balance2026\                          ← 仓库根，也是完整包的根
 |---|---:|---|---|
 | `python\` | 942 MB | 便携 Python 3.10.8 + 77 个依赖 | 用 `python -m venv` 自建（见[快速开始](#九快速开始)） |
 | `tools\ffmpeg\` | 426 MB | `ffmpeg.exe` + `ffprobe.exe` | https://www.gyan.dev/ffmpeg/builds/ |
-| `engine\balance-baseline\models\` | 464 MB | `faster-whisper-small` 语音模型 | `scripts\download_asr.py` 下载 |
-| `engine\.cache\` | 36 MB | PaddleOCR 模型缓存 | 首次运行时自动下载 |
+| `engine\balance-baseline\models\` | 464 MB | `faster-whisper-small` 语音模型 | 按[模型准备](#模型准备)下载或复制离线资源 |
+| `engine\.cache\` | 36 MB | PaddleOCR 模型缓存 | 按[模型准备](#模型准备)提前下载 |
 | `app-ui\data\` | — | 数据库与识别输出 | 首次启动自动创建 |
 
 **完整包（含以上全部）约 1.8 GB，另外分发。**
@@ -436,28 +450,46 @@ Balance2026\                          ← 仓库根，也是完整包的根
 ### 方式 B：从源码跑（开发者）
 
 ```powershell
-# ── 1. 建虚拟环境 ──────────────────────────────────────────
-cd <仓库根>
+# 1. 使用 64 位 Python 3.10 创建环境
+# 以下命令均在仓库根目录执行
 python -m venv .venv
 
-# ── 2. 装依赖（72 个包，含 PaddlePaddle / PaddleOCR / faster-whisper）──
-.venv\Scripts\python.exe -m pip install -r engine\balance-baseline\requirements-cpu.lock.txt
+# 2. 安装 CPU 识别依赖及应用依赖（包含 PDF 导出）
+.\.venv\Scripts\python.exe -m pip install -r engine\balance-baseline\requirements-cpu.lock.txt -r app-ui\requirements.txt
+.\.venv\Scripts\python.exe -m pip check
 
-# ── 3. 准备 ffmpeg ────────────────────────────────────────
-#    下载 Windows 构建，把 ffmpeg.exe 与 ffprobe.exe 放进：
-#        tools\ffmpeg\
-#    来源：https://www.gyan.dev/ffmpeg/builds/
+# 3. 准备 ffmpeg.exe 与 ffprobe.exe，放进 tools\ffmpeg\
+#    然后按下面的“模型准备”完成 OCR 和语音模型下载。
 
-# ── 4. 下载语音模型（约 464 MB，走 ModelScope，需要联网）──────
-.venv\Scripts\python.exe engine\balance-baseline\scripts\download_asr.py
-
-# ── 5. 启动 ──────────────────────────────────────────────
-cd app-ui
-powershell -NoProfile -ExecutionPolicy Bypass -File .\start-server.ps1
+# 4. 在仓库根目录启动；不需要手动激活虚拟环境
+powershell -NoProfile -ExecutionPolicy Bypass -File .\app-ui\start-server.ps1 -Open
 ```
 
-> **离线环境**：第 2 步的依赖和第 4 步的模型都要**提前在有网的机器上备好**，
-> 再整体拷进来。PaddleOCR 的模型会在首次运行时下载到 `engine\.cache\paddlex\`。
+FFmpeg 的 Windows 构建可从 [Gyan](https://www.gyan.dev/ffmpeg/builds/) 获取，保留对应许可证。上述依赖使用 CPU Paddle，无需安装 CUDA 或 GPU Paddle。
+
+### 模型准备
+
+在仓库根目录执行以下命令，首次下载需要联网；已有完整模型时可以直接复制到表中的位置。
+
+```powershell
+# OCR：下载三个模型到项目内的 PaddleX 缓存
+$env:PADDLE_PDX_CACHE_HOME = Join-Path (Get-Location) 'engine\.cache\paddlex'
+.\.venv\Scripts\python.exe -c "from paddlex.inference.utils.official_models import official_models; names = ('PP-OCRv5_mobile_det', 'PP-OCRv5_mobile_rec', 'en_PP-OCRv3_mobile_rec'); [print(official_models[name]) for name in names]"
+
+# ASR：下载 CTranslate2 格式的 Whisper small 本地模型
+.\.venv\Scripts\python.exe -c "from modelscope.hub.snapshot_download import snapshot_download; snapshot_download('pengzhendong/faster-whisper-small', local_dir='engine/balance-baseline/models/faster-whisper-small')"
+```
+
+| 资源 | 本地位置 |
+|---|---|
+| OCR 检测 | `engine\.cache\paddlex\official_models\PP-OCRv5_mobile_det\` |
+| OCR 全图识别 | `engine\.cache\paddlex\official_models\PP-OCRv5_mobile_rec\` |
+| OCR 数字识别 | `engine\.cache\paddlex\official_models\en_PP-OCRv3_mobile_rec\` |
+| 语音模型 | `engine\balance-baseline\models\faster-whisper-small\`，保留 `model.bin`、配置、词表等完整文件 |
+
+模型、FFmpeg、虚拟环境和数据库均不随 Git 提交。离线部署须提前准备依赖安装包、工具和全部模型；换机器时重建虚拟环境，不能只复制开发机的 `.venv`。
+
+Windows 下应通过 `启动.cmd` 或 `app-ui\start-server.ps1` 启动。脚本会为中文项目路径中的 Paddle 模型建立英文目录联接，不搬迁模型；直接运行 `python app-ui/server.py` 不会完成这项环境设置。
 
 `start-server.ps1` 会自动定位解释器与引擎：
 
@@ -466,7 +498,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start-server.ps1
 | Python | `<根>\python\python.exe` | `<根>\.venv\Scripts\python.exe` |
 | 引擎 | `<根>\engine` | `E:\balancejiasu` |
 
-也可以用环境变量显式指定：
+直接调用服务或识别封装时，可以用环境变量指定其他引擎；标准启动脚本会按项目布局重新探测并设置该值：
 
 ```powershell
 $env:BALANCE_ENGINE = 'D:\另一份引擎'   # 目录里要有 balance-baseline\main.py
@@ -557,12 +589,20 @@ app-ui\data\
 
 ### 跑测试
 
-首次测试前安装开发依赖：`.\.venv\Scripts\python.exe -m pip install -r app-ui\requirements-dev.txt`。真实浏览器用例需要 Node.js、Playwright 及 Chromium/Chrome/Edge；可通过 `BALANCE_PLAYWRIGHT_MODULE` 指定 Playwright 模块路径，缺少时会明确跳过该组。本机本轮实际执行了浏览器用例。
+应用测试前安装开发依赖；引擎测试另需 pytest。以下命令从仓库根目录执行：
 
 ```powershell
-cd app-ui
-..\.venv\Scripts\python.exe -X utf8 tests\run_all.py
+.\.venv\Scripts\python.exe -m pip install -r app-ui\requirements-dev.txt
+.\.venv\Scripts\python.exe -X utf8 app-ui\tests\run_all.py
+
+# 可选：运行引擎自身的测试
+.\.venv\Scripts\python.exe -m pip install pytest
+Push-Location engine\balance-baseline
+..\..\.venv\Scripts\python.exe -X utf8 -m pytest tests -q
+Pop-Location
 ```
+
+前端行为用例需要 Node.js；真实浏览器用例还需要 Playwright 及 Chromium/Chrome/Edge。可通过 `BALANCE_PLAYWRIGHT_MODULE` 指定 Playwright 模块路径，缺少依赖时会明确跳过相应组。查看测试输出中的跳过提示，不能将未执行的浏览器用例视为已通过。
 
 | 脚本 | 覆盖 | 检查项 |
 |---|---|---|
