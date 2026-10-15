@@ -82,9 +82,13 @@ def seed():
                  "'化学室','u-op',NULL,'2026-09-25','date_only',?,'u-op')", (NOW,))
 
 
+failures = 0
+
 def expect_fail(label, sql, params=()):
+    global failures
     try:
         conn.execute(sql, params)
+        failures += 1
         print(f"  ❌ {label} —— 竟然成功了（约束没生效）")
         return False
     except sqlite3.Error as exc:
@@ -168,6 +172,7 @@ try:
     conn.execute("DELETE FROM verification WHERE id='v-draft'")
     print("  ✅ 删除草稿 —— 允许")
 except sqlite3.Error as exc:
+    failures += 1
     print("  ❌ 删除草稿被误拦:", exc)
 
 print("\n" + "=" * 78)
@@ -236,3 +241,5 @@ print(f"\n  结论：{'✅ schema.sql 是数据库无关的标准 SQL' if all_cl
 
 conn.close()
 print("\n全部检查结束。")
+
+raise SystemExit(1 if failures or not all_clean or v != "200.0000" else 0)

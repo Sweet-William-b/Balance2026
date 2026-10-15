@@ -76,15 +76,15 @@ section("② 首次建库 bootstrap()")
 db = connect(DB_PATH)
 result = bootstrap(db)
 check("数据库文件已创建", DB_PATH.is_file(), str(DB_PATH))
-check("版本为 1", result["version"] == 1, f"version={result['version']}")
-check("应用了 1 个迁移", result["applied"] == [1], str(result["applied"]))
+check("版本为最新", result["version"] == MIGRATIONS[-1].version, f"version={result['version']}")
+check("应用全部迁移", result["applied"] == [m.version for m in MIGRATIONS], str(result["applied"]))
 tables = [r["name"] for r in db.query(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-check("建出 17 张表", len(tables) == 17, f"实得 {len(tables)}")
+check("建出 21 张表", len(tables) == 21, f"实得 {len(tables)}")
 
 section("③ 加固触发器就位")
 triggers = [r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='trigger'")]
-check("触发器 8 个", len(triggers) == 8, f"实得 {len(triggers)}")
+check("触发器 20 个", len(triggers) == 20, f"实得 {len(triggers)}")
 for name in ("trg_audit_log_no_update", "trg_verification_no_delete_confirmed"):
     check(f"  含 {name}", name in triggers)
 
@@ -143,7 +143,7 @@ check("版本不变", result2["version"] == before, f"version={result2['version'
 check("无待应用迁移", result2["applied"] == [], str(result2["applied"]))
 check("pending() 为空", pending(db) == [])
 triggers2 = [r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='trigger'")]
-check("触发器没有重复创建", len(triggers2) == 8, f"实得 {len(triggers2)}")
+check("触发器没有重复创建", len(triggers2) == 20, f"实得 {len(triggers2)}")
 
 section("⑧ 备份")
 destination = backup(db, tag="test")
