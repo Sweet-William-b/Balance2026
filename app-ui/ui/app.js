@@ -103,7 +103,7 @@ const STATE = {
 
 const POLL_INTERVAL_MS = 1000;
 const POLL_MAX_FAILURES = 5;
-const DRAFT_KEY = 'balance-jiaoyan-draft';
+
 /** 页脚：识别引擎位置由服务端告知（/api/health），不在前端写死。
  *
  *  ★ 原来写死 'E:\\balancejiasu'，打包发给别人后会显示一个对方机器上
@@ -140,7 +140,7 @@ const SESSION = { user: null, role: null, roleLabel: '', menu: [], permissions: 
  * 已经实现了页面的目录项。P1 只做了「新建校验」这一页。
  * 其余条目仍然**按权限正常置灰或可点**，只是会跳到占位视图说明"后续阶段实现"。
  */
-const IMPLEMENTED_PAGES = new Set(['workbench.new']);
+const IMPLEMENTED_PAGES = new Set(['workbench.new','workbench.overview','workbench.mine','config.users','config.balance','config.audit','review.pending','review.all']);
 
 /**
  * 每个目录项的标题与说明。标题与菜单一致，说明用于占位视图。
@@ -156,7 +156,7 @@ const ROUTE_INFO = {
   'config.balance':     { title: '天平清单',   desc: '维护天平及其量程、分度值、砝码组合与允许限值。', phase: 'P6' },
   // ★ 人员与权限页已于 2026-10-14 随管理员相关内容一并移除。
   //   菜单项仍按 FR-AUTH-02 保留在固定位置（置灰），点进去是这个占位页。
-  'config.users':       { title: '人员与权限', desc: '新增、修改、停用账户并分配角色。该页面暂未开放。', phase: null },
+  'config.users':       { title: '人员与权限', desc: '新增、修改、停用账户并分配角色。', phase: null },
   'config.audit':       { title: '审计日志',   desc: '登录、导入、修正、提交、复核、配置变更、导出等关键行为的留痕。', phase: 'P2' },
   'config.backup':      { title: '备份与恢复', desc: '备份与恢复数据库和文件。', phase: 'P8' },
 };
@@ -189,9 +189,15 @@ function keyFromHash() {
 
 /** 切换视图。 */
 function navigate(key) {
+  const permitted = SESSION.menu.flatMap(g => g.items).find(i => i.key === key)?.enabled;
+  if (!permitted) {
+    const destination = SESSION.menu.flatMap(g => g.items).find(i => i.enabled);
+    if (destination) { key = destination.key; history.replaceState(null, '', destination.route); }
+  }
   const info = ROUTE_INFO[key] || { title: key, desc: '', phase: null };
   const implemented = IMPLEMENTED_PAGES.has(key);
 
+  Workbench.navigate(key);
   if (el.viewNew) el.viewNew.hidden = key !== 'workbench.new';
   if (el.viewHolder) el.viewHolder.hidden = implemented;
 
@@ -316,7 +322,8 @@ async function requireSession() {
   SESSION.permissions = session.permissions || [];
 
   if (el.defaultPwdWarning) {
-    el.defaultPwdWarning.classList.toggle('is-hidden', !session.usingDefaultPassword);
+    if(session.user?.must_change_pwd&&!session.usingDefaultPassword)el.defaultPwdWarning.textContent='当前密码由管理员重置。请尽快点击右上角“修改密码”，设置本人密码。';
+    el.defaultPwdWarning.classList.toggle('is-hidden', !session.usingDefaultPassword&&!session.user?.must_change_pwd);
   }
 
   el.userLabel.textContent = SESSION.user.display_name || SESSION.user.login_name || '—';
@@ -334,8 +341,7 @@ async function logout() {
     showNotice('识别正在进行中。请先点「中止」，再退出登录。');
     return;
   }
-  const ok = window.confirm('确定退出登录吗？');
-  if (!ok) return;
+  if(Workbench.dirty){try{await Workbench.save();}catch(err){Workbench.message('退出前保存未完成：'+err.message,true);return;}}
   try {
     await fetch('/api/logout', { method: 'POST' });
   } catch (err) {
@@ -424,7 +430,7 @@ function setPhase(phase) {
     idle:    ['导入前确认', 'badge-amber'],
     ready:   ['导入前确认', 'badge-amber'],
     running: ['识别中', 'badge-blue'],
-    done:    ['已确认', 'badge-ok'],
+    done:    ['待核对', 'badge-amber'],
     failed:  ['未完成', 'badge-red'],
     stopped: ['未完成', 'badge-amber'],
   };
@@ -554,6 +560,8 @@ const SOURCE_LABEL = {
 
 const TIME_STATUS_LABEL = {
   complete: '完整时间',
+  resolved: '完整时间',
+  time_only: '仅时刻',
   date_only: '仅日期',
   missing: '未识别',
   conflict: '来源冲突',
@@ -576,49 +584,12 @@ function renderIdentity(result) {
   el.balanceState.textContent = balanceId ? '已确认配置' : '待识别';
   el.balanceState.className = `badge ${balanceId ? 'badge-ok' : ''}`;
 
-  // 表单
-  setText(el.fOperator, operatorId, !operatorId);
-  setText(el.fBalance, balanceId, !balanceId);
-  setText(el.fDepartment, null, true);
-  setText(el.fWeights, null, true);
-  setText(el.fDate, origin.calendar_date, !origin.calendar_date);
-  setText(el.fTime, origin.video_start, !origin.video_start);
-
   // 来源
   el.srcOperator.textContent = SOURCE_LABEL[sources.operator_id] || '未识别';
   el.srcBalance.textContent = SOURCE_LABEL[sources.balance_id] || '未识别';
 
-  // 顶栏人员
-  el.userLabel.textContent = dash(operatorId);
-
-  // 时间提示
-  if (origin.status && origin.status !== 'complete') {
-    el.fTime.title = `状态：${TIME_STATUS_LABEL[origin.status] || origin.status}`
-      + (origin.source ? `　来源：${origin.source}` : '')
-      + '　（视频未记录钟表时间，无法还原绝对拍摄时刻）';
-    el.fDate.title = el.fTime.title;
-  } else {
-    el.fTime.removeAttribute('title');
-    el.fDate.removeAttribute('title');
-  }
-
-  // 配置条
-  const groups = (result && result.groups) || [];
-  if (!groups.length) {
-    el.configBar.textContent = '尚无识别结果。识别完成后这里会列出本次确认的标准重量组与次数。';
-    el.configBar.className = 'config-bar';
-  } else {
-    const list = groups.map((g) => `${g.standard} g`).join(' / ');
-    const totalCount = groups.reduce((sum, g) => sum + g.count, 0);
-    const per = groups.length ? Math.round(totalCount / groups.length) : 0;
-    clear(el.configBar);
-    const b = document.createElement('b');
-    b.textContent = `${dash(balanceId)} 已确认配置`;
-    el.configBar.append(b, document.createTextNode(`　${list}`));
-    const sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '|';
-    el.configBar.append(sep, document.createTextNode(`每组连续测量 ${per} 次，共 ${totalCount} 次`));
-    el.configBar.className = 'config-bar';
-  }
+  el.balanceState.textContent = balanceId ? '视频识别，待核对' : '待识别';
+  Workbench.record && el.btnNext.removeAttribute('disabled');
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -627,6 +598,7 @@ function renderIdentity(result) {
 
 function renderResult(result) {
   STATE.result = result || null;
+  el.resultCard.querySelectorAll('.warn-list').forEach(n => n.remove());
 
   if (!result) {
     el.resultCard.classList.add('is-muted');
@@ -640,8 +612,8 @@ function renderResult(result) {
 
   el.resultCard.classList.remove('is-muted');
   el.resultBadge.classList.remove('is-hidden');
-  el.resultBadge.className = `badge ${result.matched === result.total ? 'badge-ok' : 'badge-amber'}`;
-  el.resultBadge.textContent = result.matched === result.total ? '全部匹配' : `部分匹配 ${result.matched}/${result.total}`;
+  el.resultBadge.className = `badge ${result.total > 0 && result.matched === result.total ? 'badge-ok' : 'badge-amber'}`;
+  el.resultBadge.textContent = !result.total ? '未识别到测量' : result.matched === result.total ? '候选齐全，待核对' : `部分匹配 ${result.matched}/${result.total}`;
   el.btnNext.disabled = false;
 
   // 概要
@@ -699,7 +671,7 @@ function renderResult(result) {
     const badge = document.createElement('span');
     const ok = m.status === 'matched';
     badge.className = `badge ${ok ? 'badge-ok' : 'badge-red'}`;
-    badge.textContent = ok ? 'matched' : 'unmatched';
+    badge.textContent = ok ? '候选待核对' : '缺失待补充';
     tdStatus.appendChild(badge);
     tr.appendChild(tdStatus);
 
@@ -710,7 +682,7 @@ function renderResult(result) {
 
     const tdWhy = document.createElement('td');
     tdWhy.className = 'subtle';
-    tdWhy.textContent = m.reason || '—';
+    tdWhy.textContent = m.reasonMessage || m.reason || '—';
     tr.appendChild(tdWhy);
 
     el.resultRows.appendChild(tr);
@@ -773,7 +745,9 @@ async function pickVideo() {
       showNotice(data.message || `选择视频失败（HTTP ${resp.status}）`);
       return;
     }
+    await Workbench.picked();
     STATE.video = data;
+    STATE.sampleMode = false;
     renderVideo(data);
   } catch (err) {
     renderVideo(STATE.video);
@@ -790,6 +764,7 @@ async function pickVideo() {
    ══════════════════════════════════════════════════════════════════════ */
 
 function lockForRun() {
+  Workbench.setRunning(true);
   STATE.running = true;
   el.btnRun.disabled = true;
   el.btnPick.disabled = true;
@@ -798,15 +773,18 @@ function lockForRun() {
 }
 
 function unlockAfterRun() {
+  Workbench.setRunning(false);
   STATE.running = false;
   el.btnStop.classList.add('is-hidden');
   el.btnPick.disabled = false;
   el.btnSample.disabled = false;
   el.btnRun.disabled = !STATE.video;
+  if(Workbench.record)ReviewFlow.lock(Workbench.record);
 }
 
 async function startRun() {
   if (!STATE.video || STATE.running) return;
+  try { await Workbench.save(); } catch (err) { Workbench.message(err.message, true); return; }
 
   clearNotice();
   STATE.eventIndex = 0;
@@ -829,12 +807,13 @@ async function startRun() {
     const resp = await apiFetch('/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ video: STATE.video.path }),
+      body: JSON.stringify({ video: STATE.video.path, recordId: Workbench.record.id, skip_asr: $('f-skip-asr').checked }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || data.error) {
       throw new Error(data.message || `启动失败（HTTP ${resp.status}）`);
     }
+    STATE.runId = data.runId;
     startPolling();
   } catch (err) {
     unlockAfterRun();
@@ -859,7 +838,7 @@ function stopPolling() {
 async function pollOnce() {
   try {
     const resp = await apiFetch(
-      `/api/poll?event=${STATE.eventIndex}&stream=${STATE.streamIndex}`,
+      `/api/poll?event=${STATE.eventIndex}&stream=${STATE.streamIndex}${STATE.runId ? '&runId='+encodeURIComponent(STATE.runId) : ''}`,
       { cache: 'no-store' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     STATE.pollFailures = 0;
@@ -886,11 +865,13 @@ function applyPoll(data) {
   el.streamCount.textContent = `${data.stream_total} 行`;
   STATE.streamIndex = data.stream_total;
 
-  if (['done', 'failed', 'stopped'].includes(data.status)) finishRun(data);
+  if (data.runId) STATE.runId = data.runId;
+  if (['done', 'failed', 'stopped', 'interrupted'].includes(data.status)) finishRun(data);
 }
 
 async function finishRun(data) {
   stopPolling();
+  try { if (!Workbench.record && data.recordId) await Workbench.open(data.recordId, false); else await Workbench.reload(); } catch (err) { Workbench.message(err.message, true); }
   unlockAfterRun();
 
   if (data.status === 'done') {
@@ -906,7 +887,7 @@ async function finishRun(data) {
     }
   } else if (data.status === 'stopped') {
     setPhase('stopped');
-    showNotice('已中止。中止的运行不产出结果，该输出目录作废。');
+    showNotice('已中止。草稿、已导入视频与本次日志已保留，可稍后重新识别。');
   } else {
     setPhase('failed');
     showNotice(data.error || '识别失败，请查看运行日志。');
@@ -915,7 +896,7 @@ async function finishRun(data) {
 
 async function loadResult() {
   try {
-    const resp = await apiFetch('/api/result', { cache: 'no-store' });
+    const resp = await apiFetch('/api/result' + (STATE.runId ? '?runId='+encodeURIComponent(STATE.runId) : ''), { cache: 'no-store' });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
     renderResult(data);
@@ -930,12 +911,12 @@ async function loadResult() {
 
 async function stopRun() {
   if (!STATE.running) return;
-  const ok = window.confirm('中止后本次运行不会产出结果，该输出目录将作废。\n确定要中止吗？');
+  const ok = window.confirm('中止后保留草稿、已导入视频与日志，可重新识别。\n确定要中止吗？');
   if (!ok) return;
   el.btnStop.disabled = true;
   try {
     await apiFetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                               body: '{}' });
+                               body: JSON.stringify({runId: STATE.runId}) });
   } catch (err) {
     showNotice(`中止请求失败：${err.message}`);
   } finally {
@@ -969,6 +950,7 @@ async function restoreOnBoot() {
     renderVideo(STATE.video);
   }
 
+  if (data.recordId) { await Workbench.open(data.recordId, false); STATE.runId = data.runId; }
   STATE.eventIndex = 0;
   STATE.streamIndex = 0;
   if (data.status === 'running') { lockForRun(); setPhase('running'); }
@@ -980,46 +962,17 @@ async function restoreOnBoot() {
    草稿 / 退出
    ══════════════════════════════════════════════════════════════════════ */
 
-function saveDraft() {
-  if (!STATE.video && !STATE.result) {
-    showNotice('还没有可保存的内容——先选择视频或完成一次识别。');
-    return;
-  }
-  const draft = {
-    savedAt: new Date().toISOString(),
-    videoName: STATE.video ? (STATE.video.name || STATE.video.path) : null,
-    videoPath: STATE.video ? STATE.video.path : null,
-    balanceId: STATE.result ? STATE.result.balanceId : null,
-    operatorId: STATE.result ? STATE.result.operatorId : null,
-    matched: STATE.result ? `${STATE.result.matched}/${STATE.result.total}` : null,
-  };
-  try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-  } catch (err) {
-    showNotice(`草稿保存失败（浏览器拒绝写入本地存储）：${err.message}`);
-    return;
-  }
-  const when = new Date(draft.savedAt).toLocaleString('zh-CN', { hour12: false });
-  showNotice(`草稿已保存到本机浏览器（${when}）。内容：${draft.videoName || '无视频'}`
-             + (draft.balanceId ? ` · ${draft.balanceId}` : ''), 'info');
+async function saveDraft() {
+  try { await Workbench.save(); } catch (err) { Workbench.message(err.message, true); }
 }
 
-function readDraft() {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function exitSession() {
+async function exitSession() {
   if (STATE.running) {
     showNotice('识别正在进行中。请先点「中止」，再退出本次校验。');
     return;
   }
-  const ok = window.confirm('退出后本页的识别结果与运行日志将清空（磁盘上的输出目录不受影响）。\n确定退出本次校验吗？');
-  if (!ok) return;
+  if (Workbench.dirty) { try { await Workbench.save(); } catch (err) { Workbench.message(err.message, true); return; } }
+  Workbench.reset();
   STATE.video = null;
   STATE.sampleMode = false;
   clearAll();
@@ -1120,6 +1073,8 @@ function clearAll() {
 
 function toggleSample() {
   if (STATE.running) return;
+  if (Workbench.dirty) { Workbench.message('请先保存草稿，再查看示例数据。', true); return; }
+  Workbench.reset();
 
   STATE.sampleMode = !STATE.sampleMode;
 
@@ -1161,8 +1116,9 @@ async function boot() {
   // ② 路由：地址栏里已有 hash 就停在那儿（刷新保持位置），否则去角色默认入口
   const landingKey = keyFromRoute(session.landing) || 'workbench.new';
   const initialKey = keyFromHash() || landingKey;
+  await Workbench.init(session);
   navigate(initialKey);
-  if (session.landing && location.hash !== session.landing) {
+  if (session.landing && !location.hash) {
     history.replaceState(null, '', session.landing);   // 不触发 hashchange
   }
   window.addEventListener('hashchange', () => {
@@ -1182,7 +1138,7 @@ async function boot() {
   el.btnLogout.addEventListener('click', logout);
   el.btnCancel.addEventListener('click', exitSession);
   el.btnNext.addEventListener('click', () => {
-    document.getElementById('result-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById(Workbench.record ? 'measurement-review' : 'result-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
   window.addEventListener('beforeunload', stopPolling);
@@ -1194,13 +1150,7 @@ async function boot() {
     return;
   }
 
-  const draft = readDraft();
-  if (draft && draft.videoName && IMPLEMENTED_PAGES.has(initialKey)) {
-    const when = new Date(draft.savedAt).toLocaleString('zh-CN', { hour12: false });
-    showNotice(`存在未完成的草稿：${draft.videoName}（${when}）。重新选择该文件即可继续。`, 'info');
-  }
-
-  restoreOnBoot();                           // 刷新后接管仍在内存里的作业
+  await restoreOnBoot();                           // 刷新后恢复持久化任务与草稿
 }
 
 boot();
