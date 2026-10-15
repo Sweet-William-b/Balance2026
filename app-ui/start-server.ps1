@@ -20,7 +20,7 @@
     监听地址，默认 127.0.0.1（仅本机可访问）。
 
     ⚠ 改成 0.0.0.0 会让同网段任何人都能调用本服务的接口，
-      而本服务没有任何认证 —— 届时任何人都能让这台机器跑满 CPU。
+      服务使用账户认证；跨机器部署还需另行配置 TLS 与访问范围。
 
 .PARAMETER Open
     启动后自动用默认浏览器打开界面。
@@ -158,13 +158,41 @@ $env:PATH       = "$Ffmpeg;$env:PATH"
 $env:PYTHONUTF8 = '1'
 foreach ($key in 'TMPDIR', 'TEMP', 'TMP') { Set-Item -Path "env:$key" -Value $Cache }
 
+# Paddle 的 Windows 原生模型加载器无法打开某些中文路径。
+# 用英文目录联接访问原缓存，模型仍保存在项目中；不同项目使用不同入口。
+$ModelCache = Join-Path $Engine '.cache\paddlex'
+if ((Test-Path -LiteralPath $ModelCache) -and $ModelCache -match '[^\x00-\x7F]') {
+    $ModelCache = (Resolve-Path -LiteralPath $ModelCache).Path
+    $ModelHasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $ModelHash = ([System.BitConverter]::ToString(
+            $ModelHasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($ModelCache))
+        )).Replace('-', '').ToLowerInvariant().Substring(0, 12)
+    } finally { $ModelHasher.Dispose() }
+    $ModelAliasParent = Join-Path $env:USERPROFILE '.cache'
+    $ModelAlias = Join-Path $ModelAliasParent "balance2026-paddlex-$ModelHash"
+    if ($ModelAlias -match '[^\x00-\x7F]') {
+        throw 'Paddle model alias also contains non-ASCII characters; use an ASCII model cache path.'
+    }
+    New-Item -ItemType Directory -Force -Path $ModelAliasParent | Out-Null
+    if (-not (Test-Path -LiteralPath $ModelAlias)) {
+        New-Item -ItemType Junction -Path $ModelAlias -Target $ModelCache | Out-Null
+    }
+    $ModelAliasItem = Get-Item -LiteralPath $ModelAlias
+    if ($ModelAliasItem.LinkType -ne 'Junction' -or [string]$ModelAliasItem.Target -ne $ModelCache) {
+        throw "Unexpected Paddle model alias target: $ModelAlias"
+    }
+    $env:PADDLE_PDX_CACHE_HOME = $ModelAlias
+}
+
 # ── 启动 ────────────────────────────────────────────────────────────────
 
 Write-Head
 Write-Host "  界面地址   $Url"
 Write-Host "  解释器     $Python"
 Write-Host "  识别引擎   $Engine"
-Write-Host "  运行记录   $(Join-Path $AppUi 'runs')"
+$DataDirectory = if ($env:BALANCE_DATA_DIR) { $env:BALANCE_DATA_DIR } else { Join-Path $AppUi 'data' }
+Write-Host "  运行记录   $(Join-Path $DataDirectory 'runs')"
 Write-Host ''
 
 if ($ffprobeMissing) {

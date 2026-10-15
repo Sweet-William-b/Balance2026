@@ -17,7 +17,7 @@
 实现进度
 --------
 P0   数据库结构、连接层、迁移器
-P1   认证与权限（当前）：登录、会话、三类角色、人员管理、越权留痕
+P1/P3/P6   认证、人员、受控台账、九次证据草稿与任务恢复
 """
 
 from __future__ import annotations
@@ -26,17 +26,18 @@ import argparse
 import json
 import os
 import posixpath
+import re
 import sys
 import traceback
 import webbrowser
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, quote
 
 import job
 from api import routes as api_routes
-from api.request import Request
+from api.request import Request, FileResponse, DownloadResponse
 from db import DatabaseError, bootstrap, get_db, set_db
 from services import accounts as accounts_service
 from services import auth as auth_service
@@ -50,7 +51,7 @@ RUNS_DIR = job.RUNS_DIR
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
 
-CURRENT_PHASE = "P1 · 认证与权限"
+CURRENT_PHASE = "人员、受控配置与九次证据草稿"
 
 #: 会话 Cookie 名
 SESSION_COOKIE = "balance_session"
@@ -70,6 +71,18 @@ class Handler(SimpleHTTPRequestHandler):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(UI_DIR), **kwargs)
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            get_db().close()
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass  # 浏览器关闭或跳转时中断 keep-alive，不作为服务错误刷日志。
 
     # 标准库默认不给 HTML/CSS/JS 带 charset，客户端可能按单字节解码而把中文弄乱。
     # 明确声明 UTF-8（页面里的 <meta charset> 只管 HTML，管不到 CSS/JS）。
@@ -107,7 +120,13 @@ class Handler(SimpleHTTPRequestHandler):
     # 请求
     # ------------------------------------------------------------------ #
     def read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        from services.errors import ValidationError
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise ValidationError("Content-Length 必须是非负整数") from exc
+        if not 0 <= length <= 1024 * 1024:
+            raise ValidationError("请求体过大或长度无效，最大 1 MiB")
         if not length:
             return {}
         raw = self.rfile.read(length)
@@ -118,7 +137,52 @@ class Handler(SimpleHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             from services.errors import ValidationError
             raise ValidationError(f"请求体不是合法的 JSON：{exc}") from exc
-        return parsed if isinstance(parsed, dict) else {"_body": parsed}
+        if not isinstance(parsed, dict):
+            raise ValidationError("请求体需为 JSON 对象")
+        return parsed
+
+    def send_file(self, file, *, head=False):
+        # 文件路径由已鉴权记录的索引提供，不接受客户端任意路径。
+        with file.path.open("rb") as source:
+            size = file.path.stat().st_size
+            start, end, status = 0, size - 1, 200
+            requested = self.headers.get("Range")
+            if requested:
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested.strip())
+                valid = match is not None and any(match.groups()) and size > 0
+                if valid:
+                    first, last = match.groups()
+                    if first:
+                        start = int(first); end = min(int(last), size-1) if last else size-1
+                    else:
+                        start = max(0, size-int(last)); end = size-1
+                    valid = 0 <= start <= end < size
+                if not valid:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                status = 206
+            length = max(0, end-start+1)
+            self.send_response(status)
+            self.send_header("Content-Type", file.mime)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "private, no-store")
+            if file.filename:
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''"+quote(file.filename, safe=""))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if head:
+                return
+            source.seek(start)
+            while length:
+                block = source.read(min(1024*1024, length))
+                if not block:
+                    break
+                self.wfile.write(block); length -= len(block)
 
     def session_token(self) -> str | None:
         """从 Cookie 里取会话令牌。"""
@@ -166,8 +230,21 @@ class Handler(SimpleHTTPRequestHandler):
             body = self.read_json_body() if method in ("POST", "PATCH", "PUT") else {}
             request = self.build_request(method, body)
             status, payload = api_routes.dispatch(request)
+            if isinstance(payload, FileResponse):
+                return self.send_file(payload, head=method == "HEAD")
+            if isinstance(payload, DownloadResponse):
+                self.send_response(status)
+                self.send_header("Content-Type", payload.mime)
+                self.send_header("Content-Length", str(len(payload.data)))
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''"+quote(payload.filename, safe=""))
+                self.send_header("Cache-Control", "private, no-store")
+                self.end_headers()
+                self.wfile.write(payload.data)
+                return
             cookies = self.cookies_for(request, status, payload)
             return self.send_json(payload, status=status, cookies=cookies)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return  # 视频跳转或关闭页面时浏览器主动断开。
         except ServiceError as exc:
             if isinstance(exc, ServiceError) and getattr(exc, "code", "") == "unauthorized":
                 # 未登录时顺手清掉坏 Cookie，免得浏览器一直带着
@@ -183,6 +260,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(
                 {"error": "internal_error",
                  "message": f"{type(exc).__name__}: {exc}"}, 500)
+        finally:
+            get_db().close()
 
     def cookies_for(self, request: Request, status: int, payload: dict) -> list[str]:
         """登录成功下发会话 Cookie，退出时清掉。"""
@@ -215,6 +294,11 @@ class Handler(SimpleHTTPRequestHandler):
             return self.handle_api("POST")
         self.send_json({"error": "not_found", "message": "只支持 GET 和 POST"}, 404)
 
+    def do_HEAD(self) -> None:
+        if urlparse(self.path).path.startswith("/api/"):
+            return self.handle_api("HEAD")
+        return super().do_HEAD()
+
     def do_PATCH(self) -> None:  # noqa: N802
         if urlparse(self.path).path.startswith("/api/"):
             return self.handle_api("PATCH")
@@ -244,6 +328,12 @@ def main(argv=None) -> int:
         return 2
 
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    from instance_lock import InstanceLock
+    try:
+        instance = InstanceLock()
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
 
     # 建库 / 升级。已有数据库且结构有变化时会自动先备份。
     try:
@@ -272,6 +362,12 @@ def main(argv=None) -> int:
         print(f"换一个端口试试：python server.py --port {args.port + 1}", file=sys.stderr)
         return 3
 
+    from services import catalog
+    from models import records
+    catalog.seed_f001(db)
+    records.recover_runs(db)
+    db.close()
+
     url = f"http://{args.host}:{server.server_port}/"
     print(f"界面地址：{url}")
     print(f"数据库　：{info['path']}（结构版本 {info['version']}）")
@@ -297,11 +393,16 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         print("\n已停止。")
     finally:
+        task = job.current()
+        if task and task.status == "running":
+            task.stop()
+            task.completed.wait(15)
         server.server_close()
         try:
             db.close_all()
         except Exception:                        # noqa: BLE001
             pass
+        instance.close()
     return 0
 
 
