@@ -97,7 +97,7 @@ def test_unit_memory_does_not_invent_recognized_unit():
     assert ocr.engine.detects == 2
 
 
-def test_fast_path_skips_unit_only_with_recent_evidence():
+def test_fast_path_reads_current_unit_pixels_even_with_recent_evidence():
     ocr = make_ocr()
     polygon = lambda x: [[x, 2], [x+6, 2], [x+6, 8], [x, 8]]
     ocr.engine.predict = lambda image: [{"rec_texts": ["1.0000", "g", "Tare"], "rec_scores": [.9]*3,
@@ -114,7 +114,8 @@ def test_fast_path_skips_unit_only_with_recent_evidence():
     assert len(ocr.regions) == 2  # Unrelated labels cannot invalidate useful cached geometry.
     assert ocr.read_tracked(frame, 1/3, roi, 2, 1, allow_unitless=True)[0]["text"] == "1.0000"
     ocr.read_tracked(frame, 2/3, roi, 2, 1, allow_unitless=False)
-    assert batches == [1, 2]
+    # Reusing geometry must still recognize both current numeric and unit pixels.
+    assert batches == [2, 2]
 
 
 def test_global_scan_recovers_on_missing_evidence():
@@ -145,7 +146,7 @@ if __name__ == "__main__":
     test_fresh_pixels_and_detection_recovery()
     test_sampling_time_excludes_consumer_work()
     test_unit_memory_does_not_invent_recognized_unit()
-    test_fast_path_skips_unit_only_with_recent_evidence()
+    test_fast_path_reads_current_unit_pixels_even_with_recent_evidence()
     test_global_scan_recovers_on_missing_evidence()
     test_gray_retry_keeps_missing_decimal_and_expired_unit_checks()
     print("Performance safety checks passed")

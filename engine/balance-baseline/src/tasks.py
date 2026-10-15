@@ -1,7 +1,6 @@
 """One local worker, persistent per-task files, and an isolated CLI process."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,8 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 TASK_ID = re.compile(r"[0-9a-f]{32}")
 ARTIFACTS = ("result.json", "timeline.csv", "time_origin.json", "events.json", "stable_segments.json",
-             "metrics.json", "asr_segments.json", "identity_candidates.json", "config.json")
+             "metrics.json", "asr_segments.json", "identity_candidates.json", "config.json",
+             "visual_candidates.json", "measurement_plan.json")
 
 
 def now():
@@ -58,9 +58,18 @@ class TaskManager:
             raise ValueError("Worker Python or config file not found")
         self.root.mkdir(parents=True, exist_ok=True)
         # One manager owns this directory; another process must not fail its live tasks on startup.
-        self.lock_file = (self.root / ".service.lock").open("a")
+        self.lock_file = (self.root / ".service.lock").open("a+b")
+        self.lock_file.seek(0, 2)
+        if self.lock_file.tell() == 0:
+            self.lock_file.write(b"0"); self.lock_file.flush()
+        self.lock_file.seek(0)
         try:
-            fcntl.flock(self.lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self.lock_file.close()
             raise RuntimeError("Task directory is already owned by another service") from None
@@ -143,13 +152,24 @@ class TaskManager:
         env["PYTHONUNBUFFERED"] = "1"
         try:
             with (folder / "worker.log").open("w", encoding="utf-8") as log:
+                process_options = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
                 with subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                      start_new_session=True) as process:
+                                      **process_options) as process:
                     try:
                         exit_code = process.wait(timeout=self.timeout)
                     except subprocess.TimeoutExpired:
                         # Include the ASR child in termination, not just the parent interpreter.
-                        os.killpg(process.pid, signal.SIGKILL)
+                        if os.name == "nt":
+                            try:
+                                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+                                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+                            except (OSError, subprocess.TimeoutExpired):
+                                pass
+                            finally:
+                                if process.poll() is None:
+                                    process.kill()
+                        else:
+                            os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
                         task["error"] = {"code": "TIMEOUT", "message": "Recognition exceeded configured timeout"}
                         exit_code = process.returncode
@@ -187,5 +207,4 @@ class TaskManager:
 
     def close(self):
         self.executor.shutdown(wait=True)
-        fcntl.flock(self.lock_file, fcntl.LOCK_UN)
         self.lock_file.close()
