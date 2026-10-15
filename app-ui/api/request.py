@@ -9,10 +9,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from pathlib import Path
 
 from db import SQLiteDatabase
 
 from services.errors import ValidationError
+
+
+@dataclass(frozen=True)
+class FileResponse:
+    path: Path
+    mime: str
+    filename: str | None = None
+
+
+@dataclass(frozen=True)
+class DownloadResponse:
+    data: bytes
+    mime: str
+    filename: str
 
 
 @dataclass

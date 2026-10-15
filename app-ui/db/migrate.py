@@ -61,6 +61,8 @@ MIGRATIONS: tuple[Migration, ...] = (
         description="初始结构：账户与权限 / 审计 / 基础台账 / 校验记录 / 文件索引",
         script="schema.sql",
     ),
+    Migration(2, "人员台账、配置版本、识别任务与证据草稿", "002_workbench.sql"),
+    Migration(3, "逐次判定、放行、身份核实及复核锁定流程", "003_review.sql"),
 )
 
 
@@ -196,6 +198,14 @@ def ensure_triggers(db: SQLiteDatabase) -> bool:
     if not script_path.is_file():
         return False
     db.executescript(script_path.read_text(encoding="utf-8"))
+    if db.table_exists("catalog_revision"):
+        extra = DB_DIR / f"triggers.workbench.{db.backend}.sql"
+        if extra.is_file():
+            db.executescript(extra.read_text(encoding="utf-8"))
+    if "evaluation_json" in db.column_names("verification"):
+        extra = DB_DIR / f"triggers.review.{db.backend}.sql"
+        if extra.is_file():
+            db.executescript(extra.read_text(encoding="utf-8"))
     return True
 
 

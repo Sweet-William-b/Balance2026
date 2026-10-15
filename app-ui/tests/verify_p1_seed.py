@@ -217,21 +217,15 @@ try:
 except ConflictError as exc:
     check("已有账户时不允许再走初始化", True, str(exc)[:40])
 
-section("⑪ 人员管理接口已随页面移除")
-# ★ 这一条是"负向断言"：确认删干净了，而不是"以为删了、其实还开着"。
-#   权限再严的接口，如果本不该存在，就是多余的攻击面。
-from api.routes import find_route  # noqa: E402
-
-check("/api/users 已不在路由表里", find_route("GET", "/api/users") is None)
-check("/api/users/{id} 也已移除", find_route("PATCH", "/api/users/abc") is None)
-check("密码重置接口也已移除",
-      find_route("POST", "/api/users/abc/reset-password") is None)
-
+section("⑪ 人员管理入口恢复且必须登录")
+from api.routes import find_route
+from services.errors import AuthError
+check("人员管理受 user.view 权限控制", find_route("GET", "/api/users")[0].permissions == ("user.view",))
 try:
     call("GET", "/api/users")
-    check("调用 /api/users 抛 NotFoundError", False, "竟然还能访问")
-except NotFoundError as exc:
-    check("调用 /api/users 抛 NotFoundError", True, str(exc)[:50])
+    check("未登录访问人员管理被拒", False)
+except AuthError:
+    check("未登录访问人员管理被拒", True)
 
 # --------------------------------------------------------------------------- #
 db.close()

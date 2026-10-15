@@ -21,7 +21,7 @@ from typing import Callable
 from services import audit, security
 from services.errors import AuthError, ForbiddenError, NotFoundError
 
-from . import auth_api, recognition_api
+from . import auth_api, recognition_api, workbench_api as wb
 from .request import Request
 
 Handler = Callable[[Request], "tuple[int, dict]"]
@@ -52,8 +52,37 @@ ROUTES: tuple[Route, ...] = (
 
     # -- 本人（登录即可，任何角色都能改自己的密码） ---------------------- #
     Route("POST", "/api/me/password",  auth_api.change_password, any_authenticated=True),
+    Route("POST", "/api/bootstrap/admin", wb.bootstrap_admin, any_authenticated=True),
+    Route("GET", "/api/users", wb.users, ("user.view",)),
+    Route("POST", "/api/users", wb.save_user, ("user.create",)),
+    Route("PATCH", "/api/users/{id}", wb.save_user, ("user.edit",)),
+    Route("POST", "/api/users/{id}/password", wb.reset_password, ("user.reset_password",)),
+    Route("GET", "/api/catalog", wb.catalogs, ("verification.create", "balance.manage")),
+    Route("POST", "/api/balances", wb.save_balance, ("balance.manage",)),
+    Route("PATCH", "/api/balances/{id}", wb.save_balance, ("balance.manage",)),
+    Route("POST", "/api/weight-sets", wb.save_weights, ("weight_set.manage",)),
+    Route("PATCH", "/api/weight-sets/{id}", wb.save_weights, ("weight_set.manage",)),
+    Route("GET", "/api/records", wb.listing, ("verification.view_own", "verification.view_all")),
+    Route("GET", "/api/records/filters", wb.record_filters, ("verification.view_own", "verification.view_all")),
+    Route("GET", "/api/audit", wb.audit_listing, ("audit.view",)),
+    Route("GET", "/api/audit/options", wb.audit_options, ("audit.view",)),
+    Route("GET", "/api/audit/{id}", wb.audit_detail, ("audit.view",)),
+    Route("POST", "/api/audit/archive", wb.audit_archive, ("audit.view",)),
+    Route("POST", "/api/records", wb.save_record, ("verification.create",)),
+    Route("GET", "/api/records/{id}", wb.detail, ("verification.view_own", "verification.view_all")),
+    Route("POST", "/api/records/{id}/pdf", wb.export_pdf, ("record.export_pdf",)),
+    Route("PATCH", "/api/records/{id}", wb.save_record, ("verification.edit_own",)),
+    Route("GET", "/api/records/{id}/video", wb.video, ("verification.view_own", "verification.view_all")),
+    Route("HEAD", "/api/records/{id}/video", wb.video, ("verification.view_own", "verification.view_all")),
+    Route("POST", "/api/records/{id}/submit", wb.submit, ("verification.submit",)),
+    Route("POST", "/api/records/{id}/review", wb.review, ("verification.confirm",)),
+    Route("POST", "/api/records/{id}/identity-request", wb.request_identity, ("verification.edit_own",)),
+    Route("POST", "/api/records/{id}/identity-authorize", wb.authorize_identity, ("verification.confirm",)),
+    Route("POST", "/api/records/{id}/corrections", wb.request_correction, ("correction.request",)),
+    Route("POST", "/api/corrections/{id}/decision", wb.decide_correction, ("correction.approve",)),
+    Route("GET", "/api/records/{id}/history/{versionId}", wb.history_detail, ("verification.view_own", "verification.view_all")),
 
-    # -- 识别（P1 阶段暂归校验人员；P3 起会绑到具体校验记录上） ---------- #
+    # -- 识别：任务绑定到具体校验草稿并按所有者隔离 -------------------- #
     Route("GET",  "/api/pick",   recognition_api.pick,   ("verification.create",)),
     Route("POST", "/api/run",    recognition_api.run,    ("verification.create",)),
     Route("POST", "/api/stop",   recognition_api.stop,   ("verification.create",)),
@@ -62,9 +91,6 @@ ROUTES: tuple[Route, ...] = (
           ("verification.view_own", "verification.view_all")),
 )
 
-# ★ 人员管理（/api/users …，对应 FR-PER-01）已随管理员页面一并移除。
-#   角色、权限矩阵、菜单结构都还在（services/security.py），
-#   等那一页重新纳入范围时，把路由和 api/accounts_api.py 一并加回来即可。
 
 
 def match_path(pattern: str, path: str) -> dict[str, str] | None:
