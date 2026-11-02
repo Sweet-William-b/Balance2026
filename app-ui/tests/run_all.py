@@ -23,6 +23,12 @@ SUITE = (
     ("tests/verify_ui_static.py", "P1 · 前端静态一致性 + 权限矩阵"),
     ("tests/verify_p1_auth.py",   "P1 · 认证、会话、越权、人员管理"),
     ("tests/verify_p1_seed.py",   "P1 · 内置初始账户"),
+    ("tests/verify_p1_admin.py",  "P1 · 人员管理 / 审计查询 / 备份"),
+    ("tests/verify_p3_records.py", "P3/P4/P5 · 记录、判定与复核"),
+    ("tests/verify_p2_workflow.py", "P2 · 使用前条件与受控更正"),
+    ("tests/verify_p6_balance.py", "P6 · 天平清单与砝码套装"),
+    ("tests/verify_v1_api.py",    "手机接口 · /api/v1 协议与任务"),
+    ("tests/verify_media.py",     "视频查看 · Range/HEAD/鉴权"),
     ("tests/verify_p1_http.py",   "P1 · 真实 HTTP 端到端"),
 )
 

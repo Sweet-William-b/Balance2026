@@ -76,18 +76,9 @@
       <div class="page-head">
         <div>
           <h1>新建校验</h1>
-          <p>导入完整视频，确认人员、天平和砝码套后进入数据核对。</p>
         </div>
         <button class="btn btn-danger" id="btn-cancel" type="button">退出本次校验</button>
       </div>
-
-      <!-- ── 步骤条 ────────────────────────────────────── -->
-      <ol class="steps" id="steps">
-        <li class="is-active" data-step="1"><i>1</i>导入视频</li>
-        <li data-step="2"><i>2</i>核对测量</li>
-        <li data-step="3"><i>3</i>提交复核</li>
-        <li data-step="4"><i>4</i>确认归档</li>
-      </ol>
 
       <!-- ── 视频 + 校验信息 ──────────────────────────── -->
       <div class="grid-2">
@@ -144,6 +135,7 @@
           </dl>
 
           <p class="notice is-hidden" id="notice" role="status"></p>
+          <div class="task-error is-hidden" id="task-error" role="alert"></div>
 
           <div class="actions">
             <button class="btn btn-ghost" id="btn-pick" type="button">选择视频</button>
@@ -221,7 +213,7 @@
             <h2>识别文字流</h2>
             <span class="mono subtle" id="stream-count">0 行</span>
           </div>
-          <p class="card-note">程序当前正在读到的屏幕数字（逐采样帧）；约每 1.3 秒落盘一批。</p>
+          <p class="card-note">逐采样帧读数，约 1.3 秒刷新。</p>
           <ol class="stream mono" id="stream"></ol>
         </section>
 
@@ -230,7 +222,7 @@
             <h2>运行日志</h2>
             <span class="mono subtle" id="log-count">0 行</span>
           </div>
-          <p class="card-note">引擎原始输出，用于确认程序没有卡死。</p>
+          <p class="card-note">引擎原始输出。</p>
           <ol class="stream stream-log mono" id="log"></ol>
         </section>
 
@@ -265,9 +257,41 @@
         </div>
 
         <div class="groups" id="result-groups"></div>
+
+        <!-- 生成记录并提交复核（P3/P5）：九次全部匹配后才可用 -->
+        <div class="remark-box">
+          <label class="remark-field">
+            <span>备注</span>
+            <textarea id="record-remark" rows="2" maxlength="255"
+                      placeholder="默认为无">无</textarea>
+          </label>
+        </div>
+
+        <div class="actions" id="result-actions">
+          <button class="btn btn-primary" id="btn-submit-record" type="button" disabled>
+            提交复核
+          </button>
+          <span class="mono subtle" id="record-hint"></span>
+        </div>
       </section>
 
       </div><!-- /view-new -->
+
+      <!-- ══ 已实现的其它页面：结构由 ui/pages/*.js 挂载 ══════════════
+           每个容器只占位，内容与事件全部由对应页面脚本生成。 -->
+      <div id="view-overview" hidden></div>
+      <div id="view-mine" hidden></div>
+      <div id="view-users" hidden></div>
+      <div id="view-audit" hidden></div>
+      <div id="view-backup" hidden></div>
+      <div id="view-templates" hidden></div>
+      <div id="view-balance" hidden></div>
+      <div id="view-tasks" hidden></div>
+      <div id="view-pending" hidden></div>
+      <div id="view-corrections" hidden></div>
+      <div id="view-records" hidden></div>
+      <div id="view-trend" hidden></div>
+      <div id="view-record-detail" hidden></div>
 
       <!-- ══ 占位视图：菜单里已实现权限、但页面尚未开发的条目 ══════ -->
       <section id="view-placeholder" hidden>
@@ -288,6 +312,23 @@
   </div>
 </div>
 
-<script src="app.js"></script>
+<div class="toast-stack" id="toast-stack" role="status" aria-live="polite"></div>
+
+<script src="pages/common.js"></script>
+<script src="pages/workbench-overview.js"></script>
+<script src="pages/workbench-mine.js"></script>
+<script src="pages/admin-users.js"></script>
+<script src="pages/admin-audit.js"></script>
+<script src="pages/admin-backup.js"></script>
+<script src="pages/config-templates.js"></script>
+<script src="pages/config-balance.js"></script>
+<script src="pages/config-tasks.js"></script>
+<script src="pages/review-common.js"></script>
+<script src="pages/review-pending.js"></script>
+<script src="pages/review-corrections.js"></script>
+<script src="pages/review-all.js"></script>
+<script src="pages/review-detail.js"></script>
+<script src="pages/review-trend.js"></script>
+<script src="app.js?v=20261102-remark"></script>
 </body>
 </html>

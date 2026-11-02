@@ -8,10 +8,10 @@
 
 关于测试夹具
 ------------
-2026-10-14 起，产品**只内置 operator 一个账户**（管理员与复核人员的页面尚未纳入
-范围）。但**权限门本身还在** —— 角色定义、权限矩阵、菜单结构都保留着。
-所以本测试会**直接往库里插**一个 admin 和一个 reviewer 来验证权限门，
-它们不是内置账户，只是测试夹具。
+产品**内置三个账户**（admin / operator / reviewer，各一个角色）。
+本测试另外直接往库里插 ``t-admin`` / ``t-reviewer`` 两个夹具，
+用它们验证权限门与"停用后旧会话立即失效"等行为，
+同时证明权限判定不依赖登录名 —— 只看角色。
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from services.errors import (                              # noqa: E402
     AuthError,
     ConflictError,
     ForbiddenError,
-    NotFoundError,
     ValidationError,
 )
 
@@ -113,7 +112,8 @@ bootstrap(db)
 
 check("初始状态需要初始化", auth.setup_required(db))
 seeded = accounts_service.seed_initial_accounts(db)
-check("内置账户已创建", seeded == ["operator"], str(seeded))
+check("内置账户已创建",
+      seeded == [name for name, _, _ in security.SEED_ACCOUNTS], str(seeded))
 check("初始化完成", not auth.setup_required(db))
 
 status, payload = call("GET", "/api/session")
@@ -127,9 +127,9 @@ expect_error("非本机不能初始化", ForbiddenError, call,
 expect_error("已有账户时不允许再初始化", ConflictError, call, "POST", "/api/setup",
              body={"loginName": "x", "displayName": "y", "password": "Zz2026xx"})
 
-section("② 测试夹具：造出 admin / reviewer 两个角色")
-# ★ 它们**不是内置账户** —— 产品里目前不建这两类账户。
-#   但权限门、角色定义、权限矩阵都还在，所以要造出来验证。
+section("② 测试夹具：另造 admin / reviewer 两个账户")
+# ★ 内置账户已经有了，这里再造一对**不同登录名**的夹具，
+#   用来验证权限只看角色、不看账号，以及停用/启用等状态流转。
 admin_id = accounts_model.insert_user(
     db, login_name="t-admin", display_name="测试管理员", role="admin",
     created_by=None, **security.hash_password("Test2026aa"))
@@ -164,6 +164,15 @@ status, payload = call("GET", "/api/setup/status")
 check("/api/setup/status 带回口令规则",
       payload.get("passwordRule") == security.PASSWORD_RULE_TEXT,
       str(payload.get("passwordRule")))
+quick = payload.get("quickAccounts") or []
+check("本机下发四个测试账号", len(quick) == 4, str(len(quick)))
+check("  测试账号带初始口令",
+      all(item.get("password") == security.DEFAULT_PASSWORD for item in quick),
+      str([item.get("loginName") for item in quick]))
+status, remote = call("GET", "/api/setup/status", is_local=False)
+check("非本机也下发四个默认测试账号（仅初始口令）",
+      status == 200 and len(remote.get("quickAccounts") or []) == 4,
+      str(remote.get("quickAccounts")))
 
 section("④ 登录")
 payload = login("operator", security.DEFAULT_PASSWORD)
@@ -234,14 +243,17 @@ check("分组顺序固定为 工作台/复核/配置",
 enabled = {r: [i["key"] for g in m for i in g["items"] if i["enabled"]]
            for r, m in menus.items()}
 check("管理员可用项正确",
-      enabled["admin"] == ["config.users", "config.audit", "config.backup"],
+      enabled["admin"] == ["config.balance", "config.tasks", "config.users",
+                            "config.audit", "config.backup"],
       str(enabled["admin"]))
 check("校验人员可用项正确",
-      enabled["operator"] == ["workbench.overview", "workbench.new", "workbench.mine"],
+      enabled["operator"] == ["workbench.overview", "workbench.new", "workbench.mine",
+                              "review.all", "review.trend"],
       str(enabled["operator"]))
 check("复核人员可用项正确",
-      enabled["reviewer"] == ["review.pending", "review.all", "review.trend",
-                              "config.balance"],
+      enabled["reviewer"] == ["review.pending", "review.corrections", "review.all",
+                              "review.trend", "config.templates",
+                              "config.tasks"],
       str(enabled["reviewer"]))
 check("管理员看不到任何业务数据",
       not any(k.startswith(("workbench.", "review.")) for k in enabled["admin"]))
@@ -301,11 +313,23 @@ check("审计时间精确到毫秒（同一秒内可排序）",
       bool(same_second) and "." in same_second[0]["occurred_at"],
       str([r["occurred_at"] for r in same_second]))
 
-section("⑧ 人员管理接口已随页面移除")
-check("/api/users 不在路由表里", api_routes.find_route("GET", "/api/users") is None)
-check("/api/users/{id} 不在路由表里",
-      api_routes.find_route("PATCH", "/api/users/abc") is None)
-expect_error("调用 /api/users 抛 NotFoundError", NotFoundError, call, "GET", "/api/users")
+section("⑧ 人员管理接口已恢复（FR-PER-01）")
+check("/api/users 在路由表里", api_routes.find_route("GET", "/api/users") is not None)
+check("/api/users/{id} 在路由表里",
+      api_routes.find_route("PATCH", "/api/users/abc") is not None)
+check("/api/users/{id}/password 在路由表里",
+      api_routes.find_route("POST", "/api/users/abc/password") is not None)
+
+status, payload = call("GET", "/api/users", actor=admin)
+check("管理员能取账户列表", status == 200, f"status={status}")
+check("  列表里有夹具账户",
+      any(u["login_name"] == "t-admin" for u in payload.get("users", [])))
+expect_error("校验人员不能取账户列表（403）", ForbiddenError,
+             call, "GET", "/api/users", actor=operator)
+expect_error("复核人员不能新增账户（403）", ForbiddenError,
+             call, "POST", "/api/users", actor=reviewer,
+             body={"loginName": "newone", "displayName": "新人",
+                   "role": "operator", "password": "Zz2026xxxx"})
 
 section("⑨ 登录成功与失败都留痕（FR-AUD-01）")
 check("审计里有登录成功记录",

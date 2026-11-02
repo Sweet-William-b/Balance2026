@@ -21,7 +21,9 @@ from typing import Callable
 from services import audit, security
 from services.errors import AuthError, ForbiddenError, NotFoundError
 
-from . import auth_api, recognition_api
+from . import (accounts_api, audit_api, auth_api, backup_api, balances_api,
+               corrections_api, recognition_api, records_api, tasks_api,
+               templates_api)
 from .request import Request
 
 Handler = Callable[[Request], "tuple[int, dict]"]
@@ -60,11 +62,88 @@ ROUTES: tuple[Route, ...] = (
     Route("GET",  "/api/poll",   recognition_api.poll,   ("verification.create",)),
     Route("GET",  "/api/result", recognition_api.result,
           ("verification.view_own", "verification.view_all")),
-)
 
-# ★ 人员管理（/api/users …，对应 FR-PER-01）已随管理员页面一并移除。
-#   角色、权限矩阵、菜单结构都还在（services/security.py），
-#   等那一页重新纳入范围时，把路由和 api/accounts_api.py 一并加回来即可。
+    # -- 校验记录（P3 持久化 / P4 判定 / P5 复核）------------------------ #
+    Route("GET",   "/api/record-options",         records_api.options,
+          ("verification.create", "record.query")),
+    Route("POST",  "/api/records",                records_api.create,
+          ("verification.create",)),
+    Route("GET",   "/api/records",                records_api.list_records,
+          ("verification.view_own", "verification.view_all")),
+    # ★ trend / nominals 必须排在 {id} 之前，否则会被当成记录 id
+    Route("GET",   "/api/records/trend",          records_api.trend,
+          ("record.trend",)),
+    Route("GET",   "/api/records/nominals",       records_api.nominals,
+          ("record.trend",)),
+    Route("GET",   "/api/records/{id}",           records_api.detail,
+          ("verification.view_own", "verification.view_all")),
+    Route("POST",  "/api/records/{id}/conditions", records_api.conditions,
+          ("verification.edit_own", "verification.confirm")),
+    Route("PATCH", "/api/records/{id}/remark",     records_api.update_remark,
+          ("verification.edit_own",)),
+    Route("POST",  "/api/records/{id}/submit",    records_api.submit,
+          ("verification.submit",)),
+    Route("POST",  "/api/records/{id}/corrections", corrections_api.request_correction,
+          ("correction.request",)),
+    Route("GET",   "/api/corrections",            corrections_api.list_corrections,
+          ("correction.approve",)),
+    Route("POST",  "/api/corrections/{id}/approve", corrections_api.approve,
+          ("correction.approve",)),
+    Route("POST",  "/api/corrections/{id}/reject",  corrections_api.reject,
+          ("correction.approve",)),
+    Route("POST",  "/api/records/{id}/confirm",   records_api.confirm,
+          ("verification.confirm",)),
+    Route("POST",  "/api/records/{id}/reject",    records_api.reject,
+          ("verification.reject",)),
+
+    # -- 天平清单 / 砝码套装（FR-CFG-01）--------------------------------- #
+    Route("GET",   "/api/balances",               balances_api.list_balances,
+          ("balance.manage",)),
+    Route("POST",  "/api/balances",               balances_api.create_balance,
+          ("balance.manage",)),
+    Route("PATCH", "/api/balances/{id}",          balances_api.update_balance,
+          ("balance.manage",)),
+    Route("POST",  "/api/balances/{id}/status",   balances_api.set_balance_status,
+          ("balance.manage",)),
+    Route("GET",   "/api/weight-sets",            balances_api.list_weight_sets,
+          ("weight_set.manage",)),
+    Route("POST",  "/api/weight-sets",            balances_api.create_weight_set,
+          ("weight_set.manage",)),
+    Route("PATCH", "/api/weight-sets/{id}",       balances_api.update_weight_set,
+          ("weight_set.manage",)),
+    Route("POST",  "/api/weight-sets/{id}/status", balances_api.set_weight_set_status,
+          ("weight_set.manage",)),
+
+    # -- 记录模板 ---------------------------------------------------------- #
+    Route("GET",   "/api/templates",              templates_api.list_templates,
+          ("template.read",)),
+    Route("POST",  "/api/templates",              templates_api.create_template,
+          ("template.manage",)),
+    Route("GET",   "/api/templates/{id}",         templates_api.get_template,
+          ("template.read",)),
+    Route("PATCH", "/api/templates/{id}",         templates_api.save_template,
+          ("template.manage",)),
+    Route("POST",  "/api/templates/{id}/status",  templates_api.set_status,
+          ("template.manage",)),
+
+    # -- 人员与权限（FR-PER-01）------------------------------------------ #
+    Route("GET",   "/api/users",                 accounts_api.list_users,     ("user.view",)),
+    Route("POST",  "/api/users",                 accounts_api.create_user,    ("user.create",)),
+    Route("PATCH", "/api/users/{id}",            accounts_api.update_user,    ("user.edit",)),
+    Route("POST",  "/api/users/{id}/status",     accounts_api.set_status,     ("user.disable",)),
+    Route("POST",  "/api/users/{id}/password",   accounts_api.reset_password,
+          ("user.reset_password",)),
+
+    # -- 审计日志（FR-AUD-01）-------------------------------------------- #
+    Route("GET",   "/api/audit",                 audit_api.query,             ("audit.view",)),
+
+    # -- 备份（NFR-REL-02）----------------------------------------------- #
+    Route("GET",   "/api/backups",               backup_api.list_backups,     ("backup.run",)),
+    Route("POST",  "/api/backups",               backup_api.create_backup,    ("backup.run",)),
+
+    # -- 识别任务监控（网页，管理员/复核人员） ---------------------------- #
+    Route("GET",   "/api/tasks",                 tasks_api.list_tasks,        ("task.monitor",)),
+)
 
 
 def match_path(pattern: str, path: str) -> dict[str, str] | None:

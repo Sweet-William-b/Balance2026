@@ -20,7 +20,7 @@ ROLES = ("admin", "operator", "reviewer")
 STATUSES = ("active", "disabled")
 
 _USER_COLUMNS = (
-    "id, login_name, display_name, role, status, must_change_pwd, "
+    "id, login_name, display_name, employee_no, role, status, must_change_pwd, "
     "created_at, created_by, updated_at, updated_by, "
     "disabled_at, disabled_by, last_login_at, failed_login_cnt"
 )
@@ -50,6 +50,12 @@ def find_by_login(db: SQLiteDatabase, login_name: str) -> dict | None:
         "SELECT * FROM user_account WHERE login_name = ?", (login_name,))
 
 
+def find_by_employee_no(db: SQLiteDatabase, employee_no: str) -> dict | None:
+    return db.query_one(
+        f"SELECT {_USER_COLUMNS} FROM user_account WHERE employee_no = ?",
+        (employee_no,))
+
+
 def find_by_id(db: SQLiteDatabase, user_id: str) -> dict | None:
     """按 id 取账户，**不含密码字段**（避免密码哈希到处流转）。"""
     return db.query_one(
@@ -76,17 +82,18 @@ def insert_user(
     password_iter: int,
     created_by: str | None,
     must_change_pwd: bool = False,
+    employee_no: str | None = None,
 ) -> str:
     """新增账户，返回新 id。"""
     user_id = new_id()
     db.execute(
-        "INSERT INTO user_account (id, login_name, display_name, role, status, "
+        "INSERT INTO user_account (id, login_name, display_name, employee_no, role, status, "
         "password_hash, password_salt, password_algo, password_iter, must_change_pwd, "
         "created_at, created_by) "
-        "VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)",
-        (user_id, login_name, display_name, role, password_hash, password_salt,
-         password_algo, password_iter, 1 if must_change_pwd else 0,
-         now_iso(), created_by),
+        "VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)",
+        (user_id, login_name, display_name, employee_no, role, password_hash,
+         password_salt, password_algo, password_iter,
+         1 if must_change_pwd else 0, now_iso(), created_by),
     )
     return user_id
 
@@ -97,9 +104,10 @@ def update_profile(
     *,
     display_name: str | None = None,
     role: str | None = None,
+    employee_no: str | None = None,
     updated_by: str | None = None,
 ) -> None:
-    """改姓名或角色。只更新传进来的字段。"""
+    """改姓名/角色/人员编号。只更新传进来的字段。"""
     sets: list[str] = []
     params: list[Any] = []
     if display_name is not None:
@@ -108,6 +116,9 @@ def update_profile(
     if role is not None:
         sets.append("role = ?")
         params.append(role)
+    if employee_no is not None:
+        sets.append("employee_no = ?")
+        params.append(employee_no or None)
     if not sets:
         return
     sets.append("updated_at = ?")

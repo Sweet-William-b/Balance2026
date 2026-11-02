@@ -149,10 +149,9 @@ try:
         status, payload = api(method, path, {} if method == "POST" else None)
         check(f"{method} {path} → 401", status == 401, f"status={status}")
 
-    # ★ 人员管理接口已随页面移除：它不该是 401（没权限），
-    #   而是**根本不存在**（404）。不存在的接口不该留在这里当攻击面。
+    # ★ 人员管理接口是受保护的：未登录应当是 401，而不是"接口不存在"
     status, _ = api("GET", "/api/users")
-    check("GET /api/users → 404（接口已移除）", status == 404, f"status={status}")
+    check("GET /api/users → 401（需要登录）", status == 401, f"status={status}")
 
     section("④ 初始化入口已关闭（账户是内置的）")
     status, payload = api("POST", "/api/setup",
@@ -163,10 +162,11 @@ try:
           payload.get("message"))
 
     section("⑤ 内置账户能登录")
-    # ★ 2026-10-14 起只内置校验人员一个账户 ——
-    #   管理员与复核人员的页面尚未纳入范围，所以不建那两类账户。
+    # ★ 三个角色各内置一个账户，装完就能把整条业务链走通。
     for login_name, role, landing in (
+        ("admin", "admin", "#/config/users"),
         ("operator", "operator", "#/workbench/overview"),
+        ("reviewer", "reviewer", "#/review/pending"),
     ):
         reset_cookies()
         status, payload = api("POST", "/api/login",
@@ -175,13 +175,6 @@ try:
         check(f"  角色正确（{role}）", (payload.get("user") or {}).get("role") == role)
         check(f"  默认入口正确（{landing}）",
               payload.get("landing") == landing, str(payload.get("landing")))
-
-    status, _ = api("POST", "/api/login",
-                    {"loginName": "admin", "password": DEFAULT_PASSWORD})
-    check("admin 不再是内置账户（登录失败）", status == 401, f"status={status}")
-    status, _ = api("POST", "/api/login",
-                    {"loginName": "reviewer", "password": DEFAULT_PASSWORD})
-    check("reviewer 不再是内置账户（登录失败）", status == 401, f"status={status}")
 
     section("⑥ 登录与 Cookie")
     reset_cookies()
@@ -213,25 +206,57 @@ try:
     menu = payload.get("menu") or []
     check("  带回完整目录（3 组）", len(menu) == 3, f"{len(menu)} 组")
     items = [i for g in menu for i in g["items"]]
-    check("  目录共 10 项（所有角色看到的都一样）", len(items) == 10, f"{len(items)} 项")
-    check("  校验人员可用 3 项", sum(1 for i in items if i["enabled"]) == 3)
+    check("  目录共 13 项（所有角色看到的都一样）", len(items) == 13, f"{len(items)} 项")
+    check("  校验人员可用 5 项", sum(1 for i in items if i["enabled"]) == 5)
     check("  返回体不含密码字段",
           not any(k.startswith("password") for k in (payload.get("user") or {})))
     check("  报告仍在使用初始口令（界面据此提示）",
           payload.get("usingDefaultPassword") is True,
           str(payload.get("usingDefaultPassword")))
 
-    section("⑧ 人员管理接口已随页面移除")
-    # ★ 它不该是 401（没权限），而是**根本不存在**（404）——
-    #   本不该存在的接口就是多余的攻击面。
+    status, own = api(
+        "GET", "/api/records?status=draft,pending_review,rejected,confirmed&limit=1")
+    check("我的记录四状态查询可用", status == 200 and own.get("total") == 0,
+          f"status={status}, total={own.get('total')}")
+
+    section("⑧ 人员管理接口（FR-PER-01）")
+    reset_cookies()
     status, _ = api("GET", "/api/users")
-    check("GET /api/users → 404", status == 404, f"status={status}")
-    status, _ = api("POST", "/api/users",
-                    {"loginName": "x", "displayName": "y", "role": "operator",
-                     "password": "Zz2026xxxx"})
-    check("POST /api/users → 404", status == 404, f"status={status}")
-    status, _ = api("PATCH", "/api/users/abc", {"displayName": "z"})
-    check("PATCH /api/users/{id} → 404", status == 404, f"status={status}")
+    check("未登录 GET /api/users → 401", status == 401, f"status={status}")
+
+    reset_cookies()
+    api("POST", "/api/login", {"loginName": "operator", "password": DEFAULT_PASSWORD})
+    status, _ = api("GET", "/api/users")
+    check("校验人员 GET /api/users → 403", status == 403, f"status={status}")
+    status, _ = api("GET", "/api/tasks")
+    check("校验人员 GET /api/tasks → 403", status == 403, f"status={status}")
+
+    reset_cookies()
+    api("POST", "/api/login", {"loginName": "admin", "password": DEFAULT_PASSWORD})
+    status, payload = api("GET", "/api/users")
+    check("管理员 GET /api/users → 200", status == 200, f"status={status}")
+    users = payload.get("users") or []
+    check("  返回四个内置账户", len(users) == 4, f"{len(users)} 个")
+    check("  返回体不含密码字段",
+          all(not any(k.startswith("password") for k in u) for u in users))
+    check("  带回角色矩阵", len(payload.get("matrix") or []) == 3,
+          f"{len(payload.get('matrix') or [])} 行")
+    status, payload = api("GET", "/api/tasks?page=1&page_size=5")
+    check("管理员 GET /api/tasks → 200", status == 200, f"status={status}")
+    check("  返回分页结构", all(k in payload for k in ("items", "page", "page_size", "total")))
+
+    status, payload = api("POST", "/api/users", {
+        "loginName": "httptest", "displayName": "接口测试",
+        "role": "operator", "password": "Zz2026xxxx",
+    })
+    check("管理员新增账户 → 201", status == 201, f"status={status}")
+    check("  新账户角色正确",
+          (payload.get("user") or {}).get("role") == "operator")
+    status, payload = api("POST", "/api/users", {
+        "loginName": "httptest", "displayName": "重复",
+        "role": "operator", "password": "Zz2026xxxx",
+    })
+    check("重复登录名 → 409", status == 409, f"status={status}")
 
     section("⑨ 权限门仍在：造一个复核人员夹具验证越权")
     # 页面删了，但**权限门本身没删** —— 造个夹具确认它仍然拦得住。
@@ -262,10 +287,13 @@ try:
 
     status, payload = api("GET", "/api/session")
     items = [i for g in (payload.get("menu") or []) for i in g["items"]]
-    check("  目录仍是 10 项（不裁剪）", len(items) == 10, f"{len(items)} 项")
-    check("  复核人员可用 4 项", sum(1 for i in items if i["enabled"]) == 4)
+    check("  目录仍是 13 项（不裁剪）", len(items) == 13, f"{len(items)} 项")
+    check("  复核人员可用 6 项", sum(1 for i in items if i["enabled"]) == 6)
     check("  新建校验被置灰",
           next(i for i in items if i["key"] == "workbench.new")["enabled"] is False)
+
+    status, payload = api("GET", "/api/tasks?page=1&page_size=5")
+    check("复核人员 GET /api/tasks → 200", status == 200, f"status={status}")
 
     status, payload = api("POST", "/api/run", {"video": "x.mp4"})
     check("复核人员不能跑识别 → 403", status == 403, f"status={status}")
@@ -322,9 +350,25 @@ try:
     for path, needle, label in (
         ("/login.html", "<form", "登录页"),
         ("/login.js", "api/session", "登录脚本"),
+        ("/login.js", "renderQuickAccounts", "登录快捷账号脚本"),
         ("/login.css", ".auth-card", "登录样式"),
+        ("/login.css", ".quick-account", "登录快捷账号样式"),
         ("/style.css", ".nav-item", "主样式"),
         ("/app.js", "api/session", "主脚本"),
+        ("/pages/common.js", "modal", "页面公共组件"),
+        ("/pages/workbench-overview.js", "workbench.overview", "工作台概览页"),
+        ("/pages/workbench-mine.js", "workbench.mine", "我的记录页"),
+        ("/pages/admin-users.js", "config.users", "人员与权限页"),
+        ("/pages/admin-audit.js", "config.audit", "审计日志页"),
+        ("/pages/admin-backup.js", "config.backup", "备份与恢复页"),
+        ("/pages/config-balance.js", "config.balance", "天平清单页"),
+        ("/pages/config-tasks.js", "config.tasks", "任务队列页"),
+        ("/pages/review-common.js", "Review", "复核公共组件"),
+        ("/pages/review-pending.js", "review.pending", "待复核记录页"),
+        ("/pages/review-corrections.js", "review.corrections", "更正审批页"),
+        ("/pages/review-all.js", "review.all", "全部记录页"),
+        ("/pages/review-detail.js", "review.record", "记录详情页"),
+        ("/pages/review-trend.js", "review.trend", "历史趋势页"),
         ("/favicon.svg", "<svg", "图标"),
     ):
         status, text, headers = raw_get(path)
@@ -345,20 +389,32 @@ try:
     ):
         check(f"index.html 含 {label}", needle in html, needle)
 
-    # ★ 人员与权限页已移除 —— 它的容器和控件都不该再出现在 HTML 里。
-    #   这是"负向断言"：确认删干净了，而不是留下无人使用的死标记。
+    # ★ 管理员三页已经实现：容器与承载脚本都必须在页面里。
     for needle, label in (
+        ('id="view-overview"', '工作台概览视图容器'),
+        ('id="view-mine"', '我的记录视图容器'),
         ('id="view-users"', '人员与权限视图容器'),
-        ('id="user-rows"', '账户表格'),
-        ('id="uf-password-hint"', '账户表单密码提示'),
-        ('id="btn-user-new"', '新增账户按钮'),
+        ('id="view-audit"', '审计日志视图容器'),
+        ('id="view-backup"', '备份与恢复视图容器'),
+        ('id="view-balance"', '天平清单视图容器'),
+        ('id="view-tasks"', '任务队列视图容器'),
+        ('id="view-pending"', '待复核记录视图容器'),
+        ('id="view-corrections"', '更正审批视图容器'),
+        ('id="view-records"', '全部记录视图容器'),
+        ('id="view-trend"', '历史趋势视图容器'),
+        ('id="view-record-detail"', '记录详情视图容器'),
+        ('id="toast-stack"', '浮动提示容器'),
+        ('src="pages/workbench-overview.js"', '工作台概览脚本'),
+        ('src="pages/workbench-mine.js"', '我的记录脚本'),
     ):
-        check(f"index.html 已不含 {label}", needle not in html, needle)
+        check(f"index.html 含 {label}", needle in html, needle)
 
     status, lhtml, _ = raw_get("/login.html")
     for needle, label in (
         ('id="setup-password-hint"', '口令规则提示位'),
         ('id="pane-blocked"', '「需先初始化」面板'),
+        ('id="quick-login"', '本机测试账号快捷区'),
+        ('id="quick-list"', '测试账号列表'),
     ):
         check(f"login.html 含 {label}", needle in lhtml, needle)
 

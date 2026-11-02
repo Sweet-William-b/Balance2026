@@ -42,6 +42,12 @@
   border-radius: 12px;
   padding: 24px 24px 20px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, .32);
+  animation: authCardIn 220ms var(--ease-out) both;
+}
+
+@keyframes authCardIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
 }
 
 .auth-pane h1 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
@@ -63,6 +69,7 @@
   color: var(--ink);
   font-size: 13px;
   font-family: inherit;
+  transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
 
 .auth-card input:focus {
@@ -78,6 +85,71 @@
 .btn-block { width: 100%; justify-content: center; padding: 9px; font-size: 13px; margin-top: 3px; }
 
 .auth-card .notice { margin: 0; }
+
+/* ── 本机测试账号快捷登录 ─────────────────────────────────── */
+
+.quick-login {
+  margin-top: 15px;
+  padding-top: 13px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.quick-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.quick-head b { color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.quick-head span { color: var(--ink-4); font-size: 10.5px; }
+
+.quick-list { display: flex; flex-direction: column; gap: 6px; }
+
+.quick-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) ease,
+              background var(--motion-fast) ease;
+}
+.quick-account:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.quick-account .qa-login {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 62px;
+}
+.quick-account .qa-role { color: var(--ink-4); font-size: 11px; }
+.quick-account .qa-pass {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--idle-bg);
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.quick-note {
+  margin: 7px 0 0;
+  color: var(--ink-4);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
 
 .auth-foot {
   margin: 16px 0 0;
@@ -122,4 +194,12 @@
 @media (max-width: 420px) {
   .auth-card { padding: 20px 17px 16px; }
   .auth-pane h1 { font-size: 16px; }
+}
+
+/* 登录页只保留输入与快捷登录，不再重复说明文字。 */
+.auth-body, .auth-body button, .auth-body input, .auth-body select {
+  font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans SC", sans-serif;
+}
+.quick-note, .auth-foot {
+  display: none;
 }

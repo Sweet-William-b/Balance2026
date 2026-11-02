@@ -114,9 +114,61 @@ async function loadPasswordRule() {
   try {
     const status = await api('GET', '/api/setup/status');
     hint.textContent = status.passwordRule || '';
+    renderQuickAccounts(status.quickAccounts || []);
   } catch (err) {
     hint.textContent = '';
+    renderQuickAccounts([]);
   }
+}
+
+/** 本机测试账号：点击直接填表并登录。服务端只在初始口令未改时下发。 */
+function renderQuickAccounts(items) {
+  const box = $('quick-login');
+  const list = $('quick-list');
+  if (!box || !list) return;
+
+  list.textContent = '';
+  if (!Array.isArray(items) || !items.length) {
+    box.hidden = true;
+    return;
+  }
+
+  items.forEach((item) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'quick-account';
+    button.dataset.login = item.loginName;
+    button.dataset.password = item.password;
+    button.title = `直接登录：${item.displayName || item.loginName}（${item.loginName}）`;
+
+    const login = document.createElement('span');
+    login.className = 'qa-login';
+    login.textContent = item.displayName || item.loginName;
+
+    const role = document.createElement('span');
+    role.className = 'qa-role';
+    role.textContent = item.roleLabel || item.role || '';
+
+    const password = document.createElement('span');
+    password.className = 'qa-pass';
+    password.textContent = item.password;
+
+    button.append(login, role, password);
+    list.append(button);
+  });
+  box.hidden = false;
+}
+
+/* 静态兜底按钮和动态重建的按钮共用一套点击逻辑。 */
+const quickList = $('quick-list');
+if (quickList) {
+  quickList.addEventListener('click', (event) => {
+    const button = event.target.closest('.quick-account');
+    if (!button || !button.dataset.login) return;
+    $('login-name').value = button.dataset.login;
+    $('login-password').value = button.dataset.password || '';
+    $('form-login').requestSubmit();
+  });
 }
 
 /* ── 登录 ──────────────────────────────────────────────────── */

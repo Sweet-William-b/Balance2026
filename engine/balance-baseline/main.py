@@ -51,11 +51,17 @@ def arguments():
     parser.add_argument("--config", type=Path, default=ROOT / "config/default.yaml")
     parser.add_argument("--max-seconds", type=float, help="Short smoke test; omit for the complete video")
     parser.add_argument("--skip-asr", action="store_true", help="Visual-only diagnostic")
+    parser.add_argument("--expected-operator", default=None,
+                        help="Expected operator card code, e.g. JY001")
+    parser.add_argument("--identity-window", type=float, default=30.0,
+                        help="Seconds at the beginning used to mark an unverified operator")
     args = parser.parse_args()
     if not args.video.is_file():
         parser.error("Video file does not exist")
     if args.max_seconds is not None and args.max_seconds <= 0:
         parser.error("--max-seconds must be positive")
+    if args.identity_window is not None and args.identity_window <= 0:
+        parser.error("--identity-window must be positive")
     return args
 
 
@@ -133,6 +139,9 @@ def run(args):
     rows, global_calls, roi_calls = [], 0, 0
     timings = {}
     gray_seconds, gray_calls, write_seconds = 0.0, 0, 0.0
+    expected_operator = (args.expected_operator or "").strip().upper()
+    identity_status = "not_checked" if not expected_operator else "unverified"
+    video_operator_no = None
     visual_started = time.perf_counter()
     last_progress = visual_started - 5
     progress("[3/5] 开始逐帧 OCR 和稳定示值检测；百分比仅表示视频画面处理进度。")
@@ -145,6 +154,8 @@ def run(args):
             (out / "timeline.csv").open("w", encoding="utf-8-sig", newline="") as timeline:
         writer = csv.DictWriter(timeline, fieldnames=fields)
         writer.writeheader()
+        timeline.flush()
+        last_timeline_flush = 0.0
         for timestamp, frame in sample_frames(args.video, fps, args.max_seconds, timings):
             debug = {"timestamp": timestamp}
             thumbnail = cv2.cvtColor(cv2.resize(frame, (64, 64)), cv2.COLOR_BGR2GRAY)
@@ -158,6 +169,16 @@ def run(args):
                 found = [c for c in found if c["unit"] or any(ch in c["raw_ocr"] for ch in ".,")
                          or (locator.active and iou(c["number_bbox"], locator.active["bbox"]) >= config["locator"]["association_iou"])]
                 ids.observe(items, timestamp)
+                if expected_operator:
+                    found_operator = ids.result().get("operator_id")
+                    if found_operator:
+                        video_operator_no = found_operator
+                        if found_operator != expected_operator:
+                            progress(
+                                f"[OPERATOR_MISMATCH] 视频人员编号 {found_operator} "
+                                f"与登录人员编号 {expected_operator} 不一致，已中止识别。")
+                            raise SystemExit(4)
+                        identity_status = "matched"
                 locator.observe(found, timestamp, frame.shape)
                 debug.update(global_ocr=items, global_candidates=found)
                 last_global = timestamp
@@ -245,6 +266,10 @@ def run(args):
             write_started = time.perf_counter()
             raw_file.write(json_dumps(debug, ensure_ascii=False, allow_nan=False) + "\n")
             writer.writerow({**row, "roi": json_dumps(roi)})
+            if timestamp - last_timeline_flush >= 1.3:
+                timeline.flush()
+                raw_file.flush()
+                last_timeline_flush = timestamp
             if timestamp - last_image >= config["debug"]["image_interval_seconds"]:
                 annotated = frame.copy()
                 for item in debug.get("global_ocr", []):
@@ -341,6 +366,8 @@ def run(args):
                                   "warnings": warnings, "metrics": metrics, "asr_info": asr_info,
                                   "time_origin": time_origin,
                                   "identity_sources": identity_sources, "vision_identity": vision_identity,
+                                  "operator_identity_status": identity_status,
+                                  "video_operator_no": video_operator_no,
                                   "confidence_definition": "OCR score, not calibrated accuracy"})
     write_json(out / "metrics.json", metrics)
     print(json_dumps(metrics, ensure_ascii=False, indent=2), flush=True)

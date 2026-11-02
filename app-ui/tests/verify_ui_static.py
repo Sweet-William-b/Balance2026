@@ -109,6 +109,50 @@ else:
 check("前端标为「已实现」的 key 都在服务端目录里",
       keys <= server_keys,
       f"多出来的：{sorted(keys - server_keys)}" if keys - server_keys else str(sorted(keys)))
+check("检测人员三个页面都已实现",
+      {"workbench.overview", "workbench.new", "workbench.mine"} <= keys,
+      str(sorted({"workbench.overview", "workbench.new", "workbench.mine"} - keys)))
+
+section("③-b 页面注册、视图容器与路由表一致")
+
+page_files = sorted((UI / "pages").glob("*.js"))
+registered: dict[str, str] = {}
+for page_file in page_files:
+    page_text = page_file.read_text(encoding="utf-8")
+    for key in re.findall(r"BalancePages\[['\"]([^'\"]+)['\"]\]", page_text):
+        registered[key] = page_file.name
+
+view_block = re.search(r"const VIEW_IDS = \{(.*?)\};", app_js, re.S)
+view_ids = dict(re.findall(r"'([^']+)':\s*'(view-[a-z-]+)'", view_block.group(1))) if view_block else {}
+
+extra_block = re.search(r"EXTRA_PAGES = new Set\(\[([^\]]*)\]\)", app_js)
+extra_pages = set(re.findall(r"'([^']+)'", extra_block.group(1))) if extra_block else set()
+
+html_index = (UI / "index.html").read_text(encoding="utf-8")
+containers = set(re.findall(r'id="(view-[a-z-]+)"', html_index))
+
+check("每个注册页面都有 VIEW_IDS 条目",
+      not (set(registered) - set(view_ids)),
+      f"缺少：{sorted(set(registered) - set(view_ids))}")
+check("每个注册页面的容器都在 index.html 里",
+      not [key for key in registered if view_ids.get(key) not in containers],
+      f"缺少：{sorted(key for key in registered if view_ids.get(key) not in containers)}")
+check("注册的页面 key 都在菜单或 EXTRA_PAGES 里",
+      set(registered) <= server_keys | extra_pages,
+      f"多出来的：{sorted(set(registered) - server_keys - extra_pages)}")
+# 「新建校验」是 app.js 里的原页面，不在 pages/ 下 —— 它是唯一的例外
+LEGACY_PAGES = {"workbench.new"}
+check("IMPLEMENTED_PAGES 里的页面都有脚本注册",
+      not (keys - set(registered) - LEGACY_PAGES),
+      f"没有脚本：{sorted(keys - set(registered) - LEGACY_PAGES)}")
+check("每个页面脚本都被 index.html 引用",
+      not [path.name for path in page_files
+           if f'src="pages/{path.name}"' not in html_index],
+      str([path.name for path in page_files
+           if f'src="pages/{path.name}"' not in html_index]))
+check("EXTRA_PAGES 不在菜单里（详情类页面）",
+      extra_pages and not (extra_pages & server_keys),
+      str(sorted(extra_pages)))
 
 section("④ 三个角色的目录结构必须完全相同（FR-AUTH-02）")
 
@@ -121,6 +165,42 @@ check("分组顺序是 工作台 / 复核 / 配置",
       [g["key"] for g in menus["admin"]] == ["workbench", "review", "config"])
 check("每个角色都有默认入口",
       all(security.landing_route(r).startswith("#/") for r in security.ROLE_ORDER))
+
+section("④-b 记录详情入口与导航归属")
+
+check("详情页支持工作台和复核两种 URL",
+      "#/workbench/records/" in app_js and "(?:review|workbench)" in app_js)
+check("详情导航按角色归属",
+      "SESSION.role === 'operator' ? 'workbench.mine' : 'review.all'" in app_js)
+detail_js = (UI / "pages" / "review-detail.js").read_text(encoding="utf-8")
+check("详情不再提供重复返回入口",
+      "backKey" not in detail_js
+      and "返回我的记录" not in detail_js
+      and "返回全部记录" not in detail_js)
+check("切页/退出时停止媒体播放",
+      "stopMediaPlayback" in app_js
+      and "querySelectorAll('video, audio')" in app_js)
+check("单日导出按钮只给复核人员已确认记录",
+      "role === 'reviewer' && record.status === 'confirmed'" in detail_js
+      and "openPrint(recordId)" in detail_js
+      and "打印 / 保存 PDF" not in detail_js)
+check("复核界面显示检验人员备注",
+      "检验人员备注" in (UI / "pages" / "review-pending.js").read_text(
+          encoding="utf-8"))
+check("识别失败有持久错误面板",
+      "task-error" in (UI / "index.html").read_text(encoding="utf-8")
+      and "showTaskError" in app_js
+      and "POLL_LOST" in app_js)
+check("选择新视频会重置上一次识别结果",
+      "function resetForNewVideo" in app_js
+      and "STATE.phase = 'ready'" in app_js
+      and "renderResult(null)" in app_js)
+
+balance_js = (UI / "pages" / "config-balance.js").read_text(encoding="utf-8")
+check("天平清单字段覆盖设备号/内部校正/整盒套装/固定三点",
+      all(token in balance_js for token in
+          ("deviceSerial", "internalCalibrationMethod",
+           "defaultWeightSetId", "usedNominalsText")))
 
 section("⑤ 服务端每个受保护接口都声明了权限")
 

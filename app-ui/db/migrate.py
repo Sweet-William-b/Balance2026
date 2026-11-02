@@ -61,6 +61,26 @@ MIGRATIONS: tuple[Migration, ...] = (
         description="初始结构：账户与权限 / 审计 / 基础台账 / 校验记录 / 文件索引",
         script="schema.sql",
     ),
+    Migration(
+        version=2,
+        description="手机端识别任务表 + 记录更新时间",
+        script="migrations/002_task.sql",
+    ),
+    Migration(
+        version=3,
+        description="天平台账对齐：设备唯一号、内部校正方式、默认砝码套装、固定使用三砝码",
+        script="migrations/003_balance_identity.sql",
+    ),
+    Migration(
+        version=4,
+        description="人员编号与视频人员核验",
+        script="migrations/004_employee_identity.sql",
+    ),
+    Migration(
+        version=5,
+        description="记录模板、天平模板绑定、按量程砝码",
+        script="migrations/005_record_template.sql",
+    ),
 )
 
 

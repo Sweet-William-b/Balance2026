@@ -99,6 +99,20 @@ def validate_display_name(display_name: str) -> str:
     return display_name
 
 
+EMPLOYEE_NO_RE = re.compile(r"^[A-Z]{2}\d{3,8}$")
+
+
+def validate_employee_no(value: str | None, *, required: bool = False) -> str | None:
+    text = (value or "").strip().upper()
+    if not text:
+        if required:
+            raise ValidationError("校验人员必须填写人员编号")
+        return None
+    if not EMPLOYEE_NO_RE.fullmatch(text):
+        raise ValidationError("人员编号格式应为 2 位大写字母 + 3~8 位数字，例如 JY001")
+    return text
+
+
 #: 口令规则的中文说明。**前端也显示这一份**，避免规则只藏在错误信息里。
 PASSWORD_RULE_TEXT = "至少 8 位，需同时包含字母和数字，且不能与登录名相同"
 
@@ -157,17 +171,24 @@ def is_valid_role(role: str) -> bool:
 # --------------------------------------------------------------------------- #
 #: 交付时装好的账户：(登录名, 姓名, 角色)
 #:
-#: ★ 目前只内置**校验人员**。
-#:   管理员和复核确认人员的页面尚未实现，先不建这两个账户 ——
-#:   建了也没有地方用，反而让人以为系统已经完整。
-#:   角色的定义、权限矩阵、菜单结构**都还在**（services/security.py 下半部分），
-#:   等 P5/P6 那两期页面做出来时，往这里加回两行即可。
+#: ★ 三个角色各一个，装完就能把整条业务链走通：
+#:     管理员   人员与权限 / 审计日志 / 备份与恢复
+#:     校验人员 新建校验
+#:     复核人员 待复核 / 全部记录 / 历史趋势 / 天平清单
 #:
 #: 姓名字段会出现在正式校验记录上，所以内置的先用角色名占位，
-#: **客户拿到后应当改成真人姓名**。
+#: **客户拿到后应当改成真人姓名**（管理员登录后即可在「人员与权限」里改）。
 SEED_ACCOUNTS: tuple[tuple[str, str, str], ...] = (
-    ("operator", "校验人员", "operator"),
+    ("admin", "系统管理员", "admin"),
+    ("operator", "李一", "operator"),
+    ("operator2", "李二", "operator"),
+    ("reviewer", "齐一", "reviewer"),
 )
+
+SEED_EMPLOYEE_NOS = {
+    "operator": "JY001",
+    "operator2": "JY002",
+}
 
 #: 三个内置账户的统一初始口令。
 #:
@@ -186,20 +207,23 @@ PERMISSIONS: dict[str, frozenset[str]] = {
         "session.view",
         "user.view", "user.create", "user.edit", "user.disable", "user.reset_password",
         "audit.view",
-        "backup.run",
+        "backup.run", "task.monitor",
+        "balance.manage", "weight_set.manage", "template.read",
     }),
     "operator": frozenset({
         "session.view",
         "verification.create", "verification.edit_own", "verification.submit",
-        "verification.view_own",
+        "verification.view_own", "verification.view_all",
         "correction.request",
+        "record.query", "record.trend",
     }),
     "reviewer": frozenset({
         "session.view",
         "verification.view_all", "verification.confirm", "verification.reject",
         "correction.approve",
-        "balance.manage", "weight_set.manage",
+        "template.manage", "template.read",
         "record.query", "record.trend", "record.export_pdf",
+        "task.monitor",
     }),
 }
 
@@ -210,6 +234,32 @@ def permissions_for(role: str) -> frozenset[str]:
 
 def has_permission(role: str, permission: str) -> bool:
     return permission in permissions_for(role)
+
+
+# --------------------------------------------------------------------------- #
+# 手机端（/api/v1）权限码
+# --------------------------------------------------------------------------- #
+#: 接口协议里使用的权限码。与网页端的 ``PERMISSIONS`` 是两套词汇：
+#: 网页端面向「页面/操作」，手机端面向「task / record」。
+#: ★ 只给手机端需要的读权限；手机不提供修正、复核、配置维护。
+MOBILE_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    "operator": (
+        "task:create", "task:read", "record:read",
+        "balance:read", "weight_set:read",
+    ),
+    "reviewer": (
+        "task:read", "record:read", "balance:read", "weight_set:read",
+    ),
+    "admin": (),
+}
+
+
+def mobile_permissions(role: str) -> list[str]:
+    return list(MOBILE_PERMISSIONS.get(role, ()))
+
+
+def has_mobile_permission(role: str, permission: str) -> bool:
+    return permission in MOBILE_PERMISSIONS.get(role, ())
 
 
 # --------------------------------------------------------------------------- #
@@ -236,18 +286,24 @@ MENU_GROUPS: tuple[dict[str, Any], ...] = (
         "items": (
             {"key": "review.pending", "label": "待复核记录", "route": "#/review/pending",
              "roles": ("reviewer",)},
+            {"key": "review.corrections", "label": "更正审批", "route": "#/review/corrections",
+             "roles": ("reviewer",)},
             {"key": "review.all", "label": "全部记录", "route": "#/review/all",
-             "roles": ("reviewer",)},
-            {"key": "review.trend", "label": "历史趋势", "route": "#/review/trend",
-             "roles": ("reviewer",)},
+             "roles": ("operator", "reviewer")},
+            {"key": "review.trend", "label": "记录趋势", "route": "#/review/trend",
+             "roles": ("operator", "reviewer")},
         ),
     },
     {
         "key": "config",
         "label": "系统配置",
         "items": (
-            {"key": "config.balance", "label": "天平清单", "route": "#/config/balance",
+            {"key": "config.templates", "label": "记录模板", "route": "#/config/templates",
              "roles": ("reviewer",)},
+            {"key": "config.balance", "label": "天平清单", "route": "#/config/balance",
+             "roles": ("admin",)},
+            {"key": "config.tasks", "label": "任务队列", "route": "#/config/tasks",
+             "roles": ("admin", "reviewer")},
             {"key": "config.users", "label": "人员与权限", "route": "#/config/users",
              "roles": ("admin",)},
             {"key": "config.audit", "label": "审计日志", "route": "#/config/audit",
@@ -265,9 +321,34 @@ LANDING: dict[str, str] = {
     "reviewer": "review.pending",
 }
 
+#: 「角色与菜单权限」表里那两列业务描述。
+#:
+#: ★ 放在这里而不是前端：这两句是**产品对权限的说明**，
+#:   管理员页面的表格与文档必须引用同一份，否则改了权限没改说明就会说谎。
+ROLE_PROFILE: dict[str, dict[str, str]] = {
+    "admin": {
+        "records": "审计日志",
+        "actions": "账号、角色与运行维护",
+    },
+    "operator": {
+        "records": "我的记录",
+        "actions": "新建校验、核对、提交",
+    },
+    "reviewer": {
+        "records": "全部记录、记录趋势",
+        "actions": "确认、退回、导出 PDF、天平清单",
+    },
+}
+
 #: 条目 key → route 的索引，供 landing 换算用
 _ROUTE_BY_KEY = {
     item["key"]: item["route"]
+    for group in MENU_GROUPS for item in group["items"]
+}
+
+#: 条目 key → (分组名, 条目名)，供「角色与菜单权限」表显示默认入口用
+_LABEL_BY_KEY = {
+    item["key"]: (group["label"], item["label"])
     for group in MENU_GROUPS for item in group["items"]
 }
 
@@ -275,6 +356,26 @@ _ROUTE_BY_KEY = {
 def landing_route(role: str) -> str:
     """角色登录后应当跳转到的路由。"""
     return _ROUTE_BY_KEY.get(LANDING.get(role, ""), "#/")
+
+
+def role_matrix() -> list[dict[str, str]]:
+    """「角色与菜单权限」参考表的数据。
+
+    前端不再自己写一份说明 —— 否则权限一改，页面上的说明就开始说谎。
+    """
+    rows: list[dict[str, str]] = []
+    for role in ROLE_ORDER:
+        group, label = _LABEL_BY_KEY.get(LANDING.get(role, ""), ("—", "—"))
+        profile = ROLE_PROFILE.get(role, {})
+        rows.append({
+            "role": role,
+            "label": ROLE_LABELS.get(role, role),
+            "landing": f"{group} · {label}",
+            "landingRoute": landing_route(role),
+            "records": profile.get("records", "—"),
+            "actions": profile.get("actions", "—"),
+        })
+    return rows
 
 
 def build_menu(role: str) -> list[dict[str, Any]]:

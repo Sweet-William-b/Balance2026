@@ -53,3 +53,24 @@ class ConflictError(ServiceError):
 
     http_status = 409
     code = "conflict"
+
+
+class RequestFormatError(ServiceError):
+    """请求本身不合法（例如请求体不是合法 JSON）。"""
+
+    http_status = 400
+    code = "bad_request"
+
+
+class PayloadTooLargeError(ServiceError):
+    """上传文件超过限制。"""
+
+    http_status = 413
+    code = "payload_too_large"
+
+
+class UnsupportedMediaTypeError(ServiceError):
+    """上传格式不支持。"""
+
+    http_status = 415
+    code = "unsupported_media_type"

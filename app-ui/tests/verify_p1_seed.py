@@ -21,7 +21,7 @@ from db import DatabaseError, bootstrap, connect           # noqa: E402
 from models import accounts as accounts_model              # noqa: E402
 from services import accounts as accounts_service          # noqa: E402
 from services import auth, security                        # noqa: E402
-from services.errors import ConflictError, NotFoundError    # noqa: E402
+from services.errors import ConflictError, ForbiddenError         # noqa: E402
 
 TEMP = APP / ".cache" / "seedtest"
 DB_PATH = TEMP / "balance.db"
@@ -89,17 +89,14 @@ for login_name, display_name, role in security.SEED_ACCOUNTS:
           user is not None and user["display_name"] == display_name)
     check(f"  是在用状态", user is not None and user["status"] == "active")
 
-section("② 管理员与复核人员**不再**内置")
-# ★ 2026-10-14：那两页尚未纳入范围，所以不建这两类账户。
-#   角色的定义、权限矩阵、菜单结构都还在（services/security.py），
-#   等页面做出来时往 SEED_ACCOUNTS 里加回两行即可。
+section("② 三类角色都已内置")
+# ★ 管理员页与复核页已经做出来，所以三个角色各内置一个账户。
 seeded_roles = {role for _, _, role in security.SEED_ACCOUNTS}
-check("内置清单里没有 admin", "admin" not in seeded_roles, str(seeded_roles))
-check("内置清单里没有 reviewer", "reviewer" not in seeded_roles, str(seeded_roles))
-check("库里也没有这两个账户",
-      accounts_model.find_by_login(db, "admin") is None
-      and accounts_model.find_by_login(db, "reviewer") is None)
-check("但角色定义仍在（admin / reviewer 合法）",
+check("内置清单覆盖三个角色", seeded_roles == set(security.ROLE_ORDER),
+      str(sorted(seeded_roles)))
+check("库里确有 admin", accounts_model.find_by_login(db, "admin") is not None)
+check("库里确有 reviewer", accounts_model.find_by_login(db, "reviewer") is not None)
+check("角色定义仍然合法",
       security.is_valid_role("admin") and security.is_valid_role("reviewer"))
 check("三组菜单结构仍在",
       [g["key"] for g in security.MENU_GROUPS] == ["workbench", "review", "config"])
@@ -217,21 +214,40 @@ try:
 except ConflictError as exc:
     check("已有账户时不允许再走初始化", True, str(exc)[:40])
 
-section("⑪ 人员管理接口已随页面移除")
-# ★ 这一条是"负向断言"：确认删干净了，而不是"以为删了、其实还开着"。
-#   权限再严的接口，如果本不该存在，就是多余的攻击面。
+section("⑪ 人员管理接口已恢复（FR-PER-01）")
 from api.routes import find_route  # noqa: E402
 
-check("/api/users 已不在路由表里", find_route("GET", "/api/users") is None)
-check("/api/users/{id} 也已移除", find_route("PATCH", "/api/users/abc") is None)
-check("密码重置接口也已移除",
-      find_route("POST", "/api/users/abc/reset-password") is None)
+check("/api/users 已在路由表里", find_route("GET", "/api/users") is not None)
+check("/api/users/{id} 也在", find_route("PATCH", "/api/users/abc") is not None)
+check("密码重置接口也在",
+      find_route("POST", "/api/users/abc/password") is not None)
 
+# 第 ⑨ 节清空并重建过账户，所以这里重新取一次 id
+admin_row = accounts_model.find_by_login(db, "admin")
+check("重建后的 admin 账户存在且在用",
+      admin_row is not None and admin_row["status"] == "active")
+_, admin_login = call("POST", "/api/login",
+                      body={"loginName": "admin",
+                            "password": security.DEFAULT_PASSWORD})
+admin_token = admin_login.get("token")
+status, payload = call("GET", "/api/users", token=admin_token)
+check("管理员能取账户列表", status == 200, f"status={status}")
+check("  列表里带三个内置账户",
+      {u["login_name"] for u in payload.get("users", [])}
+      >= {name for name, _, _ in security.SEED_ACCOUNTS},
+      str([u["login_name"] for u in payload.get("users", [])]))
+check("  返回体不含密码字段",
+      all(not any(k.startswith("password") for k in u)
+          for u in payload.get("users", [])))
+
+_, operator_login = call("POST", "/api/login",
+                         body={"loginName": "operator",
+                               "password": security.DEFAULT_PASSWORD})
 try:
-    call("GET", "/api/users")
-    check("调用 /api/users 抛 NotFoundError", False, "竟然还能访问")
-except NotFoundError as exc:
-    check("调用 /api/users 抛 NotFoundError", True, str(exc)[:50])
+    call("GET", "/api/users", token=operator_login.get("token"))
+    check("校验人员不能取账户列表（403）", False, "竟然成功了")
+except ForbiddenError as exc:
+    check("校验人员不能取账户列表（403）", True, str(exc)[:40])
 
 # --------------------------------------------------------------------------- #
 db.close()

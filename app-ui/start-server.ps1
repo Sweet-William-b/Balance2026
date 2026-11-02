@@ -5,9 +5,10 @@
 .DESCRIPTION
     不需要手动激活虚拟环境。脚本会准备好本项目自带的运行环境：
 
-      1. 使用项目内 .venv 的 Python 3.10 解释器；
+      1. 优先使用项目内的便携 Python（python\python.exe），开发机退化到 .venv；
       2. 把项目内 tools\ffmpeg 加入 PATH（ffprobe 与引擎都要用）；
-      3. 把用户主目录和临时目录指向项目内 .cache，避免依赖库往 C 盘写缓存。
+      3. 把临时目录指向项目内 .cache，避免依赖库往 C 盘写临时文件
+         （**不改 USERPROFILE**，原因见下方注释）。
 
     以上环境变量只对本次脚本进程及其子进程生效，不修改系统设置。
 
@@ -19,8 +20,8 @@
 .PARAMETER BindHost
     监听地址，默认 127.0.0.1（仅本机可访问）。
 
-    ⚠ 改成 0.0.0.0 会让同网段任何人都能调用本服务的接口，
-      而本服务没有任何认证 —— 届时任何人都能让这台机器跑满 CPU。
+    ⚠ 改成 0.0.0.0 会让同网段任何人都能打开登录页并尝试登录。
+      业务接口仍要求登录与角色权限，但登录页本身会被暴露，请只在受控内网这样做。
 
 .PARAMETER Open
     启动后自动用默认浏览器打开界面。
@@ -174,7 +175,7 @@ if ($ffprobeMissing) {
 }
 if ($BindHost -ne '127.0.0.1' -and $BindHost -ne 'localhost') {
     Write-Host "  ⚠ 正在监听 $BindHost" -ForegroundColor Yellow
-    Write-Host '    同网段其他机器可以访问本服务，而它没有任何认证。' -ForegroundColor Yellow
+    Write-Host '    同网段其他机器可以访问登录页；业务接口仍需登录与角色权限。' -ForegroundColor Yellow
     Write-Host ''
 }
 

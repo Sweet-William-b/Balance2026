@@ -76,11 +76,13 @@ section("② 首次建库 bootstrap()")
 db = connect(DB_PATH)
 result = bootstrap(db)
 check("数据库文件已创建", DB_PATH.is_file(), str(DB_PATH))
-check("版本为 1", result["version"] == 1, f"version={result['version']}")
-check("应用了 1 个迁移", result["applied"] == [1], str(result["applied"]))
+check("版本为最新", result["version"] == MIGRATIONS[-1].version,
+      f"version={result['version']}")
+check("应用了全部迁移", result["applied"] == [m.version for m in MIGRATIONS],
+      str(result["applied"]))
 tables = [r["name"] for r in db.query(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-check("建出 17 张表", len(tables) == 17, f"实得 {len(tables)}")
+check("建出 22 张表", len(tables) == 22, f"实得 {len(tables)}")
 
 section("③ 加固触发器就位")
 triggers = [r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='trigger'")]

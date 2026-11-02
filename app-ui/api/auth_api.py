@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from services import accounts as accounts_service, auth, security
 from services.errors import AuthError, ForbiddenError
+from models import accounts as accounts_model
 
 from .request import Request
 
@@ -99,7 +100,27 @@ def setup_status(request: Request) -> tuple[int, dict]:
         "required": auth.setup_required(request.db),
         "allowedFromHere": request.is_local,
         "passwordRule": security.PASSWORD_RULE_TEXT,
+        # 仅本机、且仍是初始口令时，给测试登录用的快捷账号。
+        # 改过密码的账号会自动消失；内网其他机器看不到。
+        "quickAccounts": _quick_accounts(request),
     }
+
+
+def _quick_accounts(request: Request) -> list[dict]:
+    items: list[dict] = []
+    for login_name, _display, _role in security.SEED_ACCOUNTS:
+        user = accounts_model.find_by_login(request.db, login_name)
+        if (user is None or user.get("status") != "active"
+                or not accounts_service.is_using_default_password(request.db, user)):
+            continue
+        items.append({
+            "loginName": login_name,
+            "displayName": user.get("display_name") or login_name,
+            "role": user["role"],
+            "roleLabel": security.ROLE_LABELS.get(user["role"], user["role"]),
+            "password": security.DEFAULT_PASSWORD,
+        })
+    return items
 
 
 def setup(request: Request) -> tuple[int, dict]:
