@@ -54,7 +54,9 @@
       + '并在恢复后核对记录与审计日志。'));
     policyCard.append(steps());
 
-    root.append(dbCard, fileCard, filesCard, policyCard);
+    root.append(fileCard, filesCard,
+      UI.disclosure('数据库与存储位置', Array.from(dbCard.children).slice(1)),
+      UI.disclosure('恢复步骤（受控操作）', Array.from(policyCard.children).slice(1)));
     load(state);
   }
 
@@ -160,7 +162,7 @@
     const list = UI.el('ol', 'steps-text');
     [
       '停止服务（在服务窗口按 Ctrl+C），确认没有识别任务在运行。',
-      '把整个数据目录（data/）复制到受控介质归档；这一步同时保住数据库、视频、PDF 与备份。',
+      '使用在线数据库备份并勾选附件；仅已在记录详情归档的 PDF 会进入备份。恢复到全新目录可使用 tools/restore_backup.py，并核对 files.json 与 SHA256。',
       '需要恢复时，把选定的备份文件复制为 data/balance.db，并删除同目录下的 balance.db-wal 与 balance.db-shm。',
       '重新启动服务，系统会自动建库、升级并套用加固触发器。',
       '登录后抽查一条记录的测量明细与审计日志，确认恢复结果可追溯。',

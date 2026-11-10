@@ -365,25 +365,15 @@ try:
                 "display_reading_timestamp": 15.0 * len(mismatch),
                 "confidence": 0.95,
             })
-    mismatch_record = verification_service.create_from_run(
-        db, actor=actor,
-        result={"balance_id": "DZTP170911C",
-                "time_origin": {"status": "date_only",
-                                "calendar_date": "2026-10-24"},
-                "measurements": mismatch},
-        weight_set_id=five["id"],
-        video_start_time="2026-10-24T11:10:00+08:00",
-        allow_incomplete=True, verified_on="2026-10-24")
-    mismatch_weights = mismatch_record["record"]["snapshot"]["weights"]
-    check("濂楄瀵逛笉涓婁篃鑳界敓鎴愯褰?",
-          sorted(float(w["nominal_g"]) for w in mismatch_weights)
-          == [7.0, 50.0, 100.0],
-          str([w["nominal_g"] for w in mismatch_weights]))
-    submitted = verification_service.submit_record(
-        db, actor=actor, record_id=mismatch_record["record"]["id"])
-    check("濂楄瀵逛笉涓婁篃鑳芥彁浜ゅ鏍?",
-          submitted["record"]["status"] == "pending_review",
-          submitted["record"]["status"])
+    from services.errors import ValidationError
+    try:
+        verification_service.create_from_run(
+            db, actor=actor, result={"balance_id": "DZTP170911C", "measurements": mismatch},
+            weight_set_id=five["id"], video_start_time="2026-10-24T11:10:00+08:00", allow_incomplete=True)
+    except ValidationError:
+        check("砝码不属于选定套装时拒绝生成记录", True)
+    else:
+        check("砝码不属于选定套装时拒绝生成记录", False)
     db.close()
 
     section("鈶?浠诲姟锛氱綉椤垫湰鍦拌矾寰勩€佸箓绛夈€佹煡璇?")
@@ -522,8 +512,11 @@ try:
                 "time_origin": {"status": "date_only",
                                 "calendar_date": "2026-10-24"},
                 "measurements": complete_measurements},
-        weight_set_id=weight_set_id, verified_on="2026-10-24")
+        weight_set_id=weight_set_id, verified_on="2026-10-24",
+        video_start_time="2026-10-24T11:10:00+08:00")
     complete_id = complete["record"]["id"]
+    verification_service.set_conditions(db, actor=actor, record_id=complete_id,
+        cleanliness="ok", level_status="ok", inner_calib_result="pass", outer_calib_result="pass")
     verification_service.submit_record(db, actor=actor, record_id=complete_id)
     verification_service.reject_record(
         db, actor=reviewer_row, record_id=complete_id, reason="鑱旇皟鑷閫€鍥?")

@@ -1,387 +1,117 @@
-/* ==========================================================================
-   复核中心 · 记录趋势（单条记录视图）
-   --------------------------------------------------------------------------
-   选择一条已确认记录，按该记录实际使用的三个砝码分别出一张图：
-   每张图只画该砝码三次测量的点，不连线；纵轴固定为标称值 ±0.2%。
-   ========================================================================== */
+/* 历史趋势：按天平、日期、标称砝码跨记录查询，使用各记录冻结限值。 */
 'use strict';
-
 (function (global) {
-  const UI = window.UI;
-  const SVN = 'http://www.w3.org/2000/svg';
-  const POINT_COLOR = '#1f6feb';
-
+  const UI = global.UI;
+  const ns = 'http://www.w3.org/2000/svg';
+  const node = (tag, attrs, text) => {
+    const n = document.createElementNS(ns, tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => n.setAttribute(k, v));
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
   function mount(root) {
-    UI.clear(root);
-    const state = {
-      balances: [],
-      records: [],
-      detail: null,
-      balanceId: '',
-      filters: null,
-      statsBox: null,
-      chartBox: null,
-      chartTitle: null,
-      chartNote: null,
-      recordBox: null,
-    };
-
-    root.append(UI.pageHead('记录趋势'));
-
-    root.append(buildFilters(state));
-    state.statsBox = UI.el('div', 'stat-cards');
-    root.append(state.statsBox);
-
-    const chartCard = UI.card('三个砝码 · 三次测量');
-    state.chartTitle = UI.el('div', 'chart-title', '—');
-    state.chartNote = UI.el('div', 'chart-note', '');
-    state.chartBox = UI.el('div', 'chart-box');
-    chartCard.append(state.chartTitle, state.chartNote, state.chartBox);
-
-    const recordCard = UI.card('当前记录');
-    state.recordBox = UI.el('div');
-    recordCard.append(state.recordBox);
-
-    root.append(chartCard, recordCard);
-    init(state);
-  }
-
-  function buildFilters(state) {
-    const form = UI.el('form', 'filters');
+    UI.clear(root); root.append(UI.pageHead('历史校验趋势'));
+    const form = UI.el('form', 'filters trend-filters');
     const balance = UI.filterSelect('天平', 'balance', []);
     const since = UI.filterInput('开始日期', 'since', { type: 'date' });
     const until = UI.filterInput('结束日期', 'until', { type: 'date' });
-    const record = UI.filterSelect('检测记录', 'record', []);
-    const series = UI.filterSelect('纵轴', 'series', [
-      { value: 'value', label: '示值 (g)' },
-      { value: 'deviation', label: '偏差 (mg)' },
-    ]);
-
-    const actions = UI.el('div', 'filter-actions');
-    actions.append(UI.button('查询', {
-      variant: 'btn-primary',
-      onClick: () => loadRecords(state),
-    }));
-
-    balance.input.addEventListener('change', () => {
-      state.balanceId = balance.input.value;
-      loadRecords(state);
+    const nominal = UI.filterSelect('砝码标称值', 'nominal', []);
+    const series = UI.filterSelect('纵轴', 'series', [{ value: 'deviation', label: '偏差 (mg)' }, { value: 'value', label: '示值 (g)' }]);
+    const chart = UI.card('历史测量');
+    chart.classList.add('trend-card');
+    const summary = UI.el('span', 'trend-summary');
+    chart.querySelector('.card-head').append(summary);
+    const legend = UI.el('div', 'trend-legend');
+    [['正常示值', 'point'], ['超差', 'outlier'], ['历史限值', 'limit']].forEach(([label, kind]) => {
+      const item = UI.el('span', `legend-item legend-${kind}`, label); legend.append(item);
     });
-    record.input.addEventListener('change', () => loadDetail(state));
-    series.input.addEventListener('change', () => {
-      if (state.detail) renderCharts(state);
-    });
-
-    form.append(balance.wrap, since.wrap, until.wrap, record.wrap, series.wrap, actions);
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      loadRecords(state);
-    });
-
-    state.filters = {
-      balance: balance.input,
-      since: since.input,
-      until: until.input,
-      record: record.input,
-      series: series.input,
-    };
-
-    const card = UI.el('section', 'card filter-card');
-    card.append(form);
-    return card;
-  }
-
-  async function init(state) {
-    try {
-      const data = await UI.api('/api/record-options');
-      state.balances = data.balances || [];
-      if (!state.balances.length) {
-        showEmpty(state, '还没有天平清单。请先由复核确认人员维护天平清单。');
-        return;
-      }
-      fillBalances(state);
-
-      // 优先选第一台有已确认记录的天平
-      for (const balance of state.balances) {
-        const params = new URLSearchParams({
-          status: 'confirmed', balance: balance.id, limit: '1',
+    chart.querySelector('.card-head').append(legend);
+    const plot = UI.el('div', 'trend-plot'); chart.append(plot);
+    let requestId = 0;
+    let disposed = false;
+    async function load() {
+      const id = ++requestId;
+      summary.textContent = '';
+      UI.clear(plot);
+      if (!nominal.input.value) { plot.append(UI.el('p', 'card-note', '该天平尚无已确认历史数据。')); return; }
+      try {
+        const params = new URLSearchParams({ balance: balance.input.value, nominal: nominal.input.value, since: since.input.value, until: until.input.value });
+        const data = await UI.api(`/api/records/trend?${params}`);
+        if (id !== requestId || disposed) return;
+        UI.clear(plot);
+        summary.textContent = `${data.stats.records} 条记录 · ${data.points.length} 次测量${data.stats.outliers ? ' · ' + data.stats.outliers + ' 次超差' : ''}`;
+        draw(plot, data, series.input.value);
+      } catch (err) { if (id === requestId) { UI.clear(plot); plot.append(UI.el('p', 'notice is-error', err.message)); } }
+    }
+    async function loadNominals() {
+      const id = ++requestId;
+      try {
+        const data = await UI.api(`/api/records/nominals?balance=${encodeURIComponent(balance.input.value)}`);
+        if (id !== requestId || disposed) return;
+        UI.clear(nominal.input);
+        (data.nominals || []).forEach(value => {
+          const n = typeof value === 'object' ? value.nominalG : value;
+          const option = UI.el('option', null, `${n} g`); option.value = n; nominal.input.append(option);
         });
-        try {
-          const rows = await UI.api(`/api/records?${params.toString()}`);
-          if ((rows.total || 0) > 0) {
-            state.balanceId = balance.id;
-            state.filters.balance.value = balance.id;
-            break;
-          }
-        } catch (err) { /* 换下一台 */ }
-      }
-      await loadRecords(state);
-    } catch (err) {
-      showEmpty(state, `加载失败：${err.message}`);
+        await load();
+      } catch (err) { UI.clear(plot); plot.append(UI.el('p', 'notice is-error', err.message)); }
     }
+    form.append(balance.wrap, since.wrap, until.wrap, nominal.wrap, series.wrap,
+      UI.button('查询', { variant: 'btn-primary', onClick: load }));
+    form.addEventListener('submit', event => { event.preventDefault(); load(); });
+    balance.input.addEventListener('change', loadNominals);
+    nominal.input.addEventListener('change', load);
+    series.input.addEventListener('change', load);
+    root.append(form, chart);
+    UI.api('/api/record-options').then(data => {
+      (data.balances || []).forEach(b => { const o = UI.el('option', null, b.serialNo || b.serial_no); o.value = b.id; balance.input.append(o); });
+      if (balance.input.value) loadNominals();
+      else plot.append(UI.el('p', 'card-note', '尚无天平台账。'));
+    }).catch(err => plot.append(UI.el('p', 'notice is-error', err.message)));
+    return () => { disposed = true; requestId += 1; };
   }
-
-  function fillBalances(state) {
-    const select = state.filters.balance;
-    UI.clear(select);
-    state.balances.forEach((balance) => {
-      const option = UI.el('option', null,
-        `${balance.serialNo}${balance.model ? ' · ' + balance.model : ''}`);
-      option.value = balance.id;
-      select.append(option);
-    });
-    state.balanceId = state.balances[0].id;
-    select.value = state.balanceId;
-  }
-
-  async function loadRecords(state) {
-    const balanceId = state.filters.balance.value;
-    if (!balanceId) return;
-    state.balanceId = balanceId;
-
-    const params = new URLSearchParams({
-      status: 'confirmed', balance: balanceId, limit: '200',
-    });
-    if (state.filters.since.value) params.set('since', state.filters.since.value);
-    if (state.filters.until.value) params.set('until', state.filters.until.value);
-
-    UI.clear(state.chartBox);
-    state.chartBox.append(UI.el('p', 'card-note', '正在查询……'));
-    UI.clear(state.recordBox);
-
-    try {
-      const data = await UI.api(`/api/records?${params.toString()}`);
-      state.records = data.rows || [];
-      fillRecords(state);
-      if (!state.records.length) {
-        showEmpty(state, '这台天平在所选日期内没有已确认记录。');
-        return;
-      }
-      await loadDetail(state);
-    } catch (err) {
-      showEmpty(state, `查询失败：${err.message}`);
+  function draw(box, data, series) {
+    if (!data.points.length) { box.append(UI.el('p', 'card-note', '所选日期区间没有已确认记录。')); return; }
+    const W = 980, H = 340, L = 90, R = 30, T = 35, B = 60;
+    const nominal = Number(data.nominalG), dev = series === 'deviation';
+    const convert = v => dev ? (Number(v) - nominal) * 1000 : Number(v);
+    const points = data.points.map(p => ({ ...p, t: Date.parse(p.measuredAt || `${p.date}T12:00:00+08:00`) })).sort((a, b) => a.t - b.t);
+    const ys = points.flatMap(p => [p.value, p.lower, p.upper].filter(v => v !== null && v !== undefined).map(convert));
+    let ymin = Math.min(...ys), ymax = Math.max(...ys);
+    const pad = Math.max((ymax - ymin) * 0.15, dev ? 0.1 : 0.0001); ymin -= pad; ymax += pad;
+    let xmin = points[0].t, xmax = points[points.length - 1].t;
+    if (xmin === xmax) { xmin -= 3600000; xmax += 3600000; }
+    const x = t => L + (t - xmin) / (xmax - xmin) * (W - L - R);
+    const y = v => H - B - (convert(v) - ymin) / (ymax - ymin) * (H - T - B);
+    const svg = node('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '按测量日期排列的历史示值、允许上下限和异常点' });
+    svg.style.width = '100%'; svg.style.minWidth = '650px';
+    for (let i = 0; i <= 5; i += 1) {
+      const value = ymin + (ymax - ymin) * i / 5;
+      const yy = H - B - (H - T - B) * i / 5;
+      svg.append(node('line', { x1: L, y1: yy, x2: W - R, y2: yy, stroke: '#d0d7de' }),
+        node('text', { x: L - 10, y: yy + 4, 'text-anchor': 'end', 'font-size': 12 }, value.toFixed(dev ? 3 : 6)));
     }
-  }
-
-  function fillRecords(state) {
-    const select = state.filters.record;
-    UI.clear(select);
-    state.records.forEach((record) => {
-      const option = UI.el('option', null,
-        `${record.recordNo} · ${record.verifiedOn}`);
-      option.value = record.id;
-      select.append(option);
-    });
-    const preferred = state.records[0];
-    if (preferred) select.value = preferred.id;
-  }
-
-  async function loadDetail(state) {
-    const recordId = state.filters.record.value;
-    if (!recordId) return;
-    UI.clear(state.chartBox);
-    state.chartBox.append(UI.el('p', 'card-note', '正在加载记录……'));
-
-    try {
-      const data = await UI.api(`/api/records/${encodeURIComponent(recordId)}`);
-      state.detail = data;
-      renderStats(state);
-      renderCharts(state);
-      renderRecord(state);
-    } catch (err) {
-      showEmpty(state, `加载记录失败：${err.message}`);
+    for (let i = 0; i <= 4; i += 1) {
+      const t = xmin + (xmax - xmin) * i / 4;
+      svg.append(node('text', { x: x(t), y: H - B + 26, 'text-anchor': 'middle', 'font-size': 12 }, new Date(t).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' })));
     }
-  }
-
-  function showEmpty(state, message) {
-    UI.clear(state.statsBox);
-    UI.clear(state.chartBox);
-    UI.clear(state.recordBox);
-    state.chartBox.append(UI.empty(message));
-    state.chartTitle.textContent = '三个砝码 · 三次测量';
-    state.chartNote.textContent = '';
-  }
-
-  function renderStats(state) {
-    const data = state.detail || {};
-    const record = data.record || {};
-    const measurements = data.measurements || [];
-    const outliers = measurements.filter((item) => item.judgement === 'fail').length;
-    UI.clear(state.statsBox);
-    state.statsBox.append(
-      statCard('当前记录', record.recordNo || '—', ''),
-      statCard('砝码组', (data.groups || []).length, '组'),
-      statCard('测量点', measurements.length, '次'),
-      statCard('超差点', outliers, '次', outliers > 0),
-    );
-  }
-
-  function statCard(label, value, unit, warn) {
-    const box = UI.el('div', `stat${warn ? ' is-warn' : ''}`);
-    box.append(UI.el('span', 'stat-label', label));
-    const row = UI.el('div', 'stat-value-row');
-    row.append(UI.el('b', 'stat-value', String(value)));
-    if (unit) row.append(UI.el('span', 'stat-unit', unit));
-    box.append(row);
-    return box;
-  }
-
-  function renderCharts(state) {
-    const data = state.detail || {};
-    const record = data.record || {};
-    const groups = data.groups || [];
-    const deviation = state.filters.series.value === 'deviation';
-
-    state.chartTitle.textContent = `${record.recordNo || '—'} · ${record.verifiedOn || ''}`;
-    state.chartNote.textContent = deviation
-      ? '只画点、不连线；纵轴默认 ±0.4 mg（0.2 mg/格），数据超出时自动扩展。'
-      : '只画点、不连线；纵轴默认 ±0.0004 g（0.2 mg/格），数据超出时自动扩展。';
-
-    UI.clear(state.chartBox);
-    if (!groups.length) {
-      state.chartBox.append(UI.empty('这条记录没有可绘制的测量组。'));
-      return;
-    }
-
-    groups.forEach((group) => {
-      state.chartBox.append(chartBlock(state, group, deviation));
+    points.forEach((p, i) => {
+      const px = x(p.t);
+      const left = i ? (x(points[i - 1].t) + px) / 2 : L;
+      const right = i < points.length - 1 ? (px + x(points[i + 1].t)) / 2 : W - R;
+      [p.lower, p.upper].filter(v => v !== null).forEach(v => svg.append(node('line', {
+        x1: left, y1: y(v), x2: Math.max(right, left + 2), y2: y(v), stroke: '#747c87', 'stroke-width': 1.5, 'stroke-dasharray': '5 3' })));
+      const circle = node('circle', { cx: px, cy: y(p.value), r: p.outlier ? 6 : 4.5, fill: p.outlier ? '#b42318' : '#1f6feb',
+        tabindex: 0, role: 'link', 'aria-label': `${p.recordNo} 第${p.repeat}次 ${p.value} g` });
+      circle.style.cursor = 'pointer';
+      circle.append(node('title', {}, `${p.recordNo} · ${p.measuredAt || p.date} · ${p.value} g · 限值 ${p.lower}–${p.upper} g · ${p.outlier ? '超差' : '合格'}`));
+      const open = () => global.Balance.openRecord(p.recordId);
+      circle.addEventListener('click', open); circle.addEventListener('keydown', e => { if (e.key === 'Enter') open(); }); svg.append(circle);
     });
-    state.chartBox.append(UI.el('p', 'chart-note',
-      '红色空心点为超差点；把鼠标停在点上可看原始示值与判定。'));
+    svg.append(node('text', { x: L, y: 18, 'font-size': 13 }, dev ? '示值偏差 (mg)' : '规范化示值 (g)'),
+      node('text', { x: W / 2, y: H - 18, 'text-anchor': 'middle', 'font-size': 13 }, '测量日期 / 时间'));
+    const scroll = UI.el('div'); scroll.style.overflowX = 'auto'; scroll.append(svg); box.append(scroll);
   }
-
-  function chartBlock(state, group, deviation) {
-    const nominal = Number(group.nominalG);
-    const items = group.items || [];
-    const values = items
-      .map((item) => Number(item.normalizedG))
-      .filter((value) => Number.isFinite(value));
-
-    // 默认 ±0.4 mg；数据超出时按实际范围自动扩展（留 20% 余量）。
-    const baseHalf = 0.0004;
-    const maxDeviation = values.length
-      ? Math.max(...values.map((value) => Math.abs(value - nominal)))
-      : 0;
-    const expanded = maxDeviation > baseHalf;
-    const half = expanded ? maxDeviation * 1.2 : baseHalf;
-    const y0 = deviation ? -half * 1000 : nominal - half;
-    const y1 = deviation ? half * 1000 : nominal + half;
-    const identical = values.length > 1
-      && values.every((value) => value === values[0]);
-
-    const block = UI.el('section', 'chart-block');
-    const title = UI.el('div', 'chart-title',
-      `${UI.fmtNumber(nominal, 0)} g 砝码 · 三次测量`);
-    const axisText = deviation
-      ? `纵轴 ${(-half * 1000).toFixed(1)} – +${(half * 1000).toFixed(1)} mg`
-      : `纵轴 ${fmtAxis(nominal - half, false)} – ${fmtAxis(nominal + half, false)} g`;
-    const note = UI.el('div', 'chart-note',
-      `${axisText}（${expanded ? '已自动扩展' : '默认 ±0.4 mg'}，`
-      + `${UI.fmtNumber((half * 2) / 4, 4)} g/格）`
-      + `　允许范围 ${UI.fmtNumber(group.lowerLimitG, 4)} – `
-      + `${UI.fmtNumber(group.upperLimitG, 4)} g`);
-    block.append(title, note);
-    if (identical) {
-      block.append(UI.el('p', 'card-note', '三次示值完全一致，图中三个点重合。'));
-    }
-
-    const W = 920;
-    const H = 250;
-    const M = { left: 82, right: 34, top: 16, bottom: 38 };
-    const plotW = W - M.left - M.right;
-    const plotH = H - M.top - M.bottom;
-    const x = (index) => M.left + (index / 2) * plotW;
-    const y = (value) => M.top + (1 - (value - y0) / (y1 - y0)) * plotH;
-
-    const svg = document.createElementNS(SVN, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', `${nominal} g 三次测量`);
-
-    const ticks = 5;
-    for (let i = 0; i < ticks; i += 1) {
-      const value = y0 + ((y1 - y0) * i) / (ticks - 1);
-      const py = y(value);
-      svg.append(svgNode('line', {
-        x1: M.left, y1: py, x2: W - M.right, y2: py,
-        class: 'chart-grid',
-      }));
-      svg.append(svgText(M.left - 10, py + 3.5,
-        deviation ? value.toFixed(1) : value.toFixed(4),
-        { class: 'chart-axis', 'text-anchor': 'end' }));
-    }
-
-    items.forEach((item, index) => {
-      const px = x(index);
-      const actual = fmtValueForGroup(item, group, deviation);
-      const out = actual === null || actual < y0 || actual > y1;
-      const clipped = actual === null ? y0 : Math.max(y0, Math.min(y1, actual));
-      const py = y(clipped);
-      const failed = item.judgement === 'fail';
-      const circle = svgNode('circle', {
-        cx: px, cy: py, r: failed ? 6 : 5,
-        fill: failed ? '#ffffff' : POINT_COLOR,
-        stroke: failed ? '#b03a2e' : POINT_COLOR,
-        'stroke-width': failed ? 2 : 1,
-        class: failed ? 'chart-point is-outlier' : 'chart-point',
-      });
-      circle.style.animationDelay = `${index * 35}ms`;
-      const titleNode = document.createElementNS(SVN, 'title');
-      titleNode.textContent = `第 ${item.repeatIndex || index + 1} 次：`
-        + `${UI.fmtNumber(item.normalizedG, 4)} g`
-        + `${failed ? '（超差）' : ''}`
-        + (out ? '（超出纵轴范围）' : '');
-      circle.append(titleNode);
-      svg.append(circle);
-
-      svg.append(svgText(px, H - M.bottom + 20,
-        `第${index + 1}次`, { class: 'chart-axis', 'text-anchor': 'middle' }));
-    });
-
-    block.append(svg);
-    return block;
-  }
-
-  function fmtValueForGroup(item, group, deviation) {
-    const nominal = Number(group.nominalG);
-    if (item.normalizedG === null || item.normalizedG === undefined) return null;
-    return deviation
-      ? (Number(item.normalizedG) - nominal) * 1000
-      : Number(item.normalizedG);
-  }
-
-  function fmtAxis(value, withUnit) {
-    return UI.fmtNumber(value, 4) + (withUnit ? ' g' : '');
-  }
-
-  function renderRecord(state) {
-    const data = state.detail || {};
-    const record = data.record || {};
-    UI.clear(state.recordBox);
-    state.recordBox.append(UI.kvGrid([
-      ['记录编号', record.recordNo || '—'],
-      ['校验日期', record.verifiedOn || '—'],
-      ['天平', record.balance ? record.balance.serialNo : '—'],
-      ['砝码套装', record.weightSet ? record.weightSet.setNo : '—'],
-      ['总体结论', record.resultLabel || '—'],
-      ['状态', record.statusLabel || '—'],
-    ]));
-  }
-
-  function svgNode(tag, attrs) {
-    const node = document.createElementNS(SVN, tag);
-    Object.entries(attrs || {}).forEach(([key, value]) => {
-      node.setAttribute(key, value);
-    });
-    return node;
-  }
-
-  function svgText(x, y, content, attrs) {
-    const node = svgNode('text', { x, y, ...(attrs || {}) });
-    node.textContent = content;
-    return node;
-  }
-
   global.BalancePages = global.BalancePages || {};
   global.BalancePages['review.trend'] = { mount };
 })(window);

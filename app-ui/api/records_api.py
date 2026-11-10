@@ -18,6 +18,11 @@ from __future__ import annotations
 import job
 from services import balances as balances_service
 from services import verification as verification_service
+from services import measurement_review
+from services import pdf_archive
+from models import evidence
+from services.errors import NotFoundError
+import json
 
 from .request import Request
 
@@ -68,6 +73,34 @@ def update_remark(request: Request) -> tuple[int, dict]:
         client_ip=request.client_ip,
     )
     return 200, {"ok": True, **payload}
+
+
+def measurements(request: Request) -> tuple[int, dict]:
+    payload = measurement_review.edit_measurements(
+        request.db, actor=request.actor, record_id=request.path_param("id"),
+        edits=request.get("measurements"), reason=request.get("reason"),
+        expected_version=request.get("versionNo"), client_ip=request.client_ip)
+    return 200, {"ok": True, **payload}
+
+
+def archive_pdf(request):
+    return 201, {"ok": True, "file": pdf_archive.archive(
+        request.db, actor=request.actor, record_id=request.path_param("id"),
+        version=request.get("versionNo"), data_base64=request.get("dataBase64"), client_ip=request.client_ip)}
+
+
+def download_pdf(request):
+    return 200, {"ok": True, **pdf_archive.download(request.db, actor=request.actor, file_id=request.path_param("id"))}
+
+
+def revision(request):
+    record_id = request.path_param("id")
+    verification_service.get_record(request.db, record_id, actor=request.actor)
+    version = request.path_param("version")
+    saved = next((r for r in evidence.revisions(request.db, record_id) if str(r["version_no"]) == version), None)
+    if not saved:
+        raise NotFoundError("该正式版本未留存")
+    return 200, {"ok": True, **json.loads(saved["payload"])}
 
 
 def list_records(request: Request) -> tuple[int, dict]:

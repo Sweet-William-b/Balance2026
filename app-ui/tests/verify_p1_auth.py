@@ -243,7 +243,7 @@ check("分组顺序固定为 工作台/复核/配置",
 enabled = {r: [i["key"] for g in m for i in g["items"] if i["enabled"]]
            for r, m in menus.items()}
 check("管理员可用项正确",
-      enabled["admin"] == ["config.balance", "config.tasks", "config.users",
+      enabled["admin"] == ["config.tasks", "config.users",
                             "config.audit", "config.backup"],
       str(enabled["admin"]))
 check("校验人员可用项正确",
@@ -252,7 +252,7 @@ check("校验人员可用项正确",
       str(enabled["operator"]))
 check("复核人员可用项正确",
       enabled["reviewer"] == ["review.pending", "review.corrections", "review.all",
-                              "review.trend", "config.templates",
+                              "review.trend", "config.templates", "config.balance",
                               "config.tasks"],
       str(enabled["reviewer"]))
 check("管理员看不到任何业务数据",

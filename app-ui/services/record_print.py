@@ -10,11 +10,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from html import escape
+import json
 
 from db import SQLiteDatabase
 from models import balance as balance_model
+from models import evidence
 from services import audit
 from services import verification as verification_service
+from services import measurement_review
 from services.errors import ConflictError, ForbiddenError
 
 CALIBRATION_LABELS = {
@@ -62,12 +65,12 @@ def _date_dot(value) -> str:
 
 
 def _datetime_dot(value) -> str:
-    """2026-10-24T15:50:00+08:00 → 2026.10.24 15:50。"""
+    """保留逐次测量的秒级时间。"""
     if not value:
         return ""
     text = str(value)
     try:
-        return datetime.fromisoformat(text).strftime("%Y.%m.%d %H:%M")
+        return datetime.fromisoformat(text).strftime("%Y.%m.%d %H:%M:%S")
     except ValueError:
         return escape(text)
 
@@ -97,6 +100,8 @@ def _outer_check(value) -> str:
 
 
 def _method_check(value) -> str:
+    if value not in CALIBRATION_LABELS:
+        return "历史未留存"
     return "     ".join(_check(label, value == key)
                         for key, label in CALIBRATION_LABELS.items())
 
@@ -111,8 +116,14 @@ def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
     record = data["record"]
     if record["status"] != "confirmed":
         raise ConflictError("仅已确认记录可以导出单日记录")
+    measurement_review.validate_record(db, verification_service.vmodel.find(db, record_id))
 
-    balance = balance_model.find_by_id(db, record["balance"]["id"] or "")
+    revisions = evidence.revisions(db, record_id)
+    saved = next((r for r in revisions if r["version_no"] == record["versionNo"]), None)
+    if saved:
+        data = json.loads(saved["payload"])
+        record = data["record"]
+    balance = (record.get("frozenContext") or {}).get("balance") or {}
     snapshot = record.get("snapshot") or {}
     groups = data.get("groups") or []
     extra = record.get("extra") or {}
@@ -129,14 +140,16 @@ def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
             "values": [item.get("rawDisplayValue") for item in items[:3]],
             "units": [item.get("rawDisplayUnit") for item in items[:3]],
             "times": [item.get("measuredAt") for item in items[:3]],
+            "normalized": [item.get("normalizedG") for item in items[:3]],
+            "judgements": [item.get("judgementLabel") for item in items[:3]],
         })
 
     method = (balance or {}).get("internal_calibration_method")
-    filename = f"{record['recordNo']}_单日天平校验记录"
+    filename = f"{record['recordNo']}_v{record['versionNo']}_单日天平校验记录"
     audit.record(
         db, action="export", actor=actor, target_type="verification",
         target_id=record_id,
-        detail=f"导出单日天平校验记录 {record['recordNo']}",
+        detail=f"准备单日记录打印页 {record['recordNo']}；PDF 保存和归档另行确认",
         client_ip=client_ip)
 
     return {
@@ -156,6 +169,16 @@ def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
         "reviewer": ((record.get("reviewer") or {}).get("name") or ""),
         "template": record.get("template") or {},
     }
+
+
+def render_for_record(db, *, actor, record_id, client_ip=None):
+    try:
+        payload = build_print_payload(db, actor=actor, record_id=record_id, client_ip=client_ip)
+        return render_single_day_html(payload)
+    except Exception as exc:
+        audit.record(db, action="export", result="failed", actor=actor, target_type="verification",
+                     target_id=record_id, detail=f"打印页生成失败：{str(exc)[:300]}", client_ip=client_ip)
+        raise
 
 
 def build_weekly_print_payload(db: SQLiteDatabase, *, actor: dict | None,
@@ -212,7 +235,7 @@ def build_weekly_print_payload(db: SQLiteDatabase, *, actor: dict | None,
             "groups": groups,
         })
 
-    balance = verification_service.balance_model.find_by_id(db, balance_id) or {}
+    balance = (selected.get("frozenContext") or {}).get("balance") or {}
     snapshot = selected.get("snapshot") or {}
 
     filename = f"{record['recordNo']}_天平校验记录表"
@@ -278,6 +301,11 @@ def render_single_day_html(payload: dict) -> str:
             for repeat in range(3):
                 value = col["values"][repeat] if repeat < len(col["values"]) else None
                 shown = _text(value) if value is not None else ""
+                if shown:
+                    unit = col["units"][repeat]
+                    normalized = col["normalized"][repeat]
+                    judgement = col["judgements"][repeat]
+                    shown += f' {_text(unit)}　（{_num(normalized)} g，{_text(judgement)}）'
                 rows.append(row(f"测量示值(I{i}-{repeat + 1})", shown,
                                 measurement_heights[height_index]))
                 height_index += 1
@@ -288,7 +316,7 @@ def render_single_day_html(payload: dict) -> str:
                 height_index += 1
         return "".join(rows)
 
-    device_serial = _text(balance.get("device_serial") or "—")
+    device_serial = _text(balance.get("device_serial") or "历史未留存")
     max_g = _num(snapshot.get("max_value_g"))
     div_mg = _num(snapshot.get("division_mg"))
     verified_on = _date_dot(record.get("verifiedOn"))
@@ -442,7 +470,10 @@ def render_weekly_html(payload: dict) -> str:
             rows.append(label_row(
                 row_index + 2 + repeat * 2,
                 f"测量示值(I{letter}-{repeat + 1})",
-                [_text(item(i, group_index, repeat, "rawDisplayValue"))
+                [(_text(item(i, group_index, repeat, "rawDisplayValue")) +
+                  ' ' + _text(item(i, group_index, repeat, "rawDisplayUnit")) +
+                  ' (' + _num(item(i, group_index, repeat, "normalizedG")) +
+                  ' g, ' + _text(item(i, group_index, repeat, "judgementLabel")) + ')')
                  if item(i, group_index, repeat, "rawDisplayValue") is not None
                  else "" for i in range(5)]))
             rows.append(label_row(

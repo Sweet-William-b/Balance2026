@@ -27,7 +27,7 @@
     state.matrixBox = UI.el('div');
     matrixCard.append(state.matrixBox);
 
-    root.append(listCard, matrixCard);
+    root.append(listCard, UI.disclosure('角色与菜单权限', Array.from(matrixCard.children).slice(1)));
     load(state);
   }
 

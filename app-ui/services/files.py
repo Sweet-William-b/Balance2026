@@ -51,7 +51,7 @@ def archive_video(db: SQLiteDatabase, source: Path) -> dict:
 
 def media_inventory(db: SQLiteDatabase) -> list[dict]:
     rows = db.query(
-        "SELECT id, kind, abs_path, size_bytes, sha256, verification_id "
+        "SELECT id, kind, abs_path, rel_path, size_bytes, sha256, verification_id, version_no "
         "FROM file_object ORDER BY created_at")
     items: list[dict] = []
     for row in rows:
@@ -64,6 +64,8 @@ def media_inventory(db: SQLiteDatabase) -> list[dict]:
             "sizeBytes": row["size_bytes"],
             "sha256": row["sha256"],
             "verificationId": row["verification_id"],
+            "relativePath": row.get("rel_path"),
+            "versionNo": row.get("version_no"),
         })
     return items
 
@@ -100,6 +102,8 @@ def archive_files(db: SQLiteDatabase, destination: Path) -> dict:
             "sizeBytes": item["sizeBytes"],
             "sha256": item["sha256"],
             "verificationId": item["verificationId"],
+            "relativePath": item["relativePath"],
+            "versionNo": item["versionNo"],
         }
         if not item["exists"]:
             entry["status"] = "missing"

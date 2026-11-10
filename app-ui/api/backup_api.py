@@ -70,8 +70,14 @@ def create_backup(request: Request) -> tuple[int, dict]:
 
     file_result = None
     if include_files:
-        file_result = files_service.archive_files(
-            db, destination.parent / (destination.stem + ".files"))
+        # 使用数据库备份自身的文件索引，避免并发上传使附件清单超前于数据库。
+        from db import connect
+        snapshot = connect(destination)
+        try:
+            file_result = files_service.archive_files(
+                snapshot, destination.parent / (destination.stem + ".files"))
+        finally:
+            snapshot.close_all()
 
     audit.record(
         db,

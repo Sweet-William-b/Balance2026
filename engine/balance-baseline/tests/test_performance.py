@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import cv2  # Keep native module registered while patch.dict restores the module cache.
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -97,15 +98,16 @@ def test_unit_memory_does_not_invent_recognized_unit():
     assert ocr.engine.detects == 2
 
 
-def test_fast_path_skips_unit_only_with_recent_evidence():
+def test_fast_path_recognizes_units_from_current_pixels():
     ocr = make_ocr()
     polygon = lambda x: [[x, 2], [x+6, 2], [x+6, 8], [x, 8]]
     ocr.engine.predict = lambda image: [{"rec_texts": ["1.0000", "g", "Tare"], "rec_scores": [.9]*3,
                                         "rec_polys": [polygon(2), polygon(18), polygon(28)]}]
     batches = []
+    current_unit = ["g"]
     def recognize(crops):
         batches.append(len(crops))
-        return [{"rec_text": "1.0000" if i == 0 else "g", "rec_score": .9}
+        return [{"rec_text": "1.0000" if i == 0 else current_unit[0], "rec_score": .9}
                 for i in range(len(crops))]
     ocr.engine.paddlex_pipeline.text_rec_model = recognize
     frame = np.ones((40, 40, 3), dtype=np.uint8)
@@ -113,8 +115,10 @@ def test_fast_path_skips_unit_only_with_recent_evidence():
     ocr.read_tracked(frame, 0, roi, 2, 1)
     assert len(ocr.regions) == 2  # Unrelated labels cannot invalidate useful cached geometry.
     assert ocr.read_tracked(frame, 1/3, roi, 2, 1, allow_unitless=True)[0]["text"] == "1.0000"
-    ocr.read_tracked(frame, 2/3, roi, 2, 1, allow_unitless=False)
-    assert batches == [1, 2]
+    current_unit[0] = "mg"
+    result = ocr.read_tracked(frame, 2/3, roi, 2, 1, allow_unitless=False)
+    # Current implementation reuses geometry, never an old recognized unit.
+    assert result[1]["text"] == "mg" and batches == [2, 2]
 
 
 def test_global_scan_recovers_on_missing_evidence():
@@ -145,7 +149,7 @@ if __name__ == "__main__":
     test_fresh_pixels_and_detection_recovery()
     test_sampling_time_excludes_consumer_work()
     test_unit_memory_does_not_invent_recognized_unit()
-    test_fast_path_skips_unit_only_with_recent_evidence()
+    test_fast_path_recognizes_units_from_current_pixels()
     test_global_scan_recovers_on_missing_evidence()
     test_gray_retry_keeps_missing_decimal_and_expired_unit_checks()
     print("Performance safety checks passed")

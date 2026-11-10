@@ -20,6 +20,7 @@ def request_correction(request: Request) -> tuple[int, dict]:
         record_id=request.path_param("id"),
         reason=request.get("reason"),
         changes=request.get("changes") or {},
+        expected_version=request.get("versionNo"),
         client_ip=request.client_ip,
     )
     return 201, {"ok": True, "correction": payload}

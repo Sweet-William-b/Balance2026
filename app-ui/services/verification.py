@@ -20,10 +20,12 @@ from models import corrections as correction_model
 from models import tasks as task_model
 from models import verification as vmodel
 from models import weights as weights_model
+from models import evidence
 
 from . import audit, media as media_service
 from . import files as files_service
 from . import templates as template_service
+from . import measurement_review
 from .errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from .security import has_permission
 
@@ -80,7 +82,10 @@ _QUANTUM = Decimal("0.000001")
 # --------------------------------------------------------------------------- #
 def _decimal(value, label: str) -> Decimal:
     try:
-        return Decimal(str(value))
+        number = Decimal(str(value))
+        if not number.is_finite():
+            raise ValueError("non finite")
+        return number
     except Exception as exc:                       # noqa: BLE001
         raise ValidationError(f"{label}不是有效数字：{value!r}") from exc
 
@@ -160,7 +165,7 @@ def _choose_range(ranges: list[dict], largest_nominal: Decimal) -> dict:
                 if Decimal(str(r["max_value_g"])) >= largest_nominal]
     if eligible:
         return eligible[0]
-    return max(ranges, key=lambda r: Decimal(str(r["max_value_g"])))
+    raise ValidationError("砝码超过天平最大量程，不能生成合格记录；请核对天平及砝码组合")
 
 
 def _measurement_row(item: dict, *, seq: int, group_index: int,
@@ -236,10 +241,9 @@ def _normalise_measurements(
                          key=lambda group: order.get(_nominal_key(group["nominal"]), 999))
         rows: list[dict] = []
         seq = 0
-        for group in ordered:
-            group_index = order.get(_nominal_key(group["nominal"]), len(order) + 1)
+        for group_index, group in enumerate(ordered, start=1):
             for repeat_index, item in enumerate(group["items"], start=1):
-                seq += 1
+                seq = (group_index - 1) * REPEATS_REQUIRED + repeat_index
                 rows.append(_measurement_row(
                     item, seq=seq, group_index=group_index,
                     repeat_index=repeat_index, nominal=group["nominal"]))
@@ -356,13 +360,26 @@ def create_from_run(
             used_keys.add(key)
             used.append(row["nominal"])
 
-    if not rows:
+    if not rows and allow_incomplete and result.get("visual_candidates"):
+        configured = balance_model.used_weights_of(db, balance["id"])
+        if not configured:
+            for candidate_range in balance_model.ranges_of(db, balance["id"]):
+                configured = balance_model.range_used_weights_of(db, candidate_range["id"])
+                if configured:
+                    break
+        available = [w["nominal_g"] for w in configured] or nominals
+        if len(available) == GROUPS_REQUIRED:
+            used = [_decimal(n, "标准砝码") for n in available]
+            used_keys = {_nominal_key(n) for n in used}
+    if not rows and not used:
         raise ValidationError(
             "视频里没有识别到任何标准砝码示值，无法生成九次记录")
     if len(used) != GROUPS_REQUIRED:
         raise ValidationError(
             f"一次校验必须识别到 {GROUPS_REQUIRED} 个不同的标准砝码组，"
             f"实际 {len(used)} 组")
+    if not used_keys.issubset({_nominal_key(n) for n in nominals}):
+        raise ValidationError("实际砝码不属于选定套装，请核对砝码组合")
 
     if allow_incomplete:
         for row in rows:
@@ -382,11 +399,17 @@ def create_from_run(
     ranges = balance_model.ranges_of(db, balance["id"])
     if rows:
         largest = max(row["nominal"] for row in rows)
-    elif nominals:
-        largest = _decimal(nominals[0], "砝码标称值")
+    elif used:
+        largest = max(used)
     else:
         raise ValidationError("没有可用的砝码标称值，无法计算限值")
     selected_range = _choose_range(ranges, largest)
+    configured = balance_model.range_used_weights_of(db, selected_range["id"])
+    configured = configured or balance_model.used_weights_of(db, balance["id"])
+    if configured and {_nominal_key(w["nominal_g"]) for w in configured} != used_keys:
+        raise ValidationError("实际砝码组合与天平配置不匹配")
+    if selected_range.get("weight_set_id") and selected_range["weight_set_id"] != weight_set["id"]:
+        raise ValidationError("砝码套装与适用量程配置不匹配")
     tolerance_pct = selected_range.get("tolerance_pct")
 
     for row in rows:
@@ -486,6 +509,12 @@ def create_from_run(
             )
 
         snapshot_id = new_id()
+        evidence.set_context(db, verification_id, {
+            "balance": balance, "weightSet": weight_set,
+            "operator": {"id": actor["id"], "name": actor.get("display_name") or actor.get("name") or actor.get("login_name")},
+            "department": department,
+        }, result.get("visual_candidates") or [])
+        evidence.capture_originals(db, verification_id)
         vmodel.insert_snapshot(
             db,
             snapshot_id=snapshot_id,
@@ -646,7 +675,10 @@ def set_conditions(
     if any(value is None for value in values.values()):
         raise ValidationError("清洁、水平、内部校正、外部校验四项必须全部填写")
 
-    release = compute_release_status(values)
+    measurement_review.require_conditions({**values, "abnormal_note": abnormal_note},
+                                          vmodel.measurements_of(db, record_id))
+
+    release = ("unusable" if record.get("overall_result") == "fail" else compute_release_status(values))
     at = now_iso()
     with db.transaction():
         vmodel.upsert_extra(
@@ -673,6 +705,7 @@ def set_conditions(
 # 受控更正：确认后不能直接改，检测人员申请，复核人员批准/拒绝
 # --------------------------------------------------------------------------- #
 CORRECTION_FIELDS = {
+    "measurements",
     "remark",
     "cleanliness",
     "levelStatus",
@@ -699,6 +732,10 @@ def _validate_changes(changes: dict) -> dict:
         raise ValidationError("不允许更正字段：" + "、".join(sorted(unknown)))
 
     cleaned: dict = {}
+    if "measurements" in changes:
+        if not isinstance(changes["measurements"], list) or not changes["measurements"]:
+            raise ValidationError("测量更正必须包含测量明细")
+        cleaned["measurements"] = changes["measurements"]
     if "remark" in changes:
         remark = str(changes.get("remark") or "").strip()
         if not remark:
@@ -726,6 +763,7 @@ def request_correction(
     record_id: str,
     reason: str,
     changes: dict,
+    expected_version: int | None = None,
     client_ip: str | None = None,
 ) -> dict:
     actor = actor or {}
@@ -736,6 +774,8 @@ def request_correction(
         raise ForbiddenError("只能对本人的记录申请更正")
     if record["status"] != "confirmed":
         raise ConflictError("只有已确认记录才能申请受控更正")
+    if expected_version is not None and expected_version != record["version_no"]:
+        raise ConflictError("记录已更新，请刷新后重新申请")
     if correction_model.pending_for_record(db, record_id) is not None:
         raise ConflictError("这条记录已有待审批的更正申请")
 
@@ -743,6 +783,9 @@ def request_correction(
     if not reason_text:
         raise ValidationError("更正原因不能为空")
     cleaned = _validate_changes(changes or {})
+    if "measurements" in cleaned:
+        measurement_review.clean_edits(db, record, cleaned["measurements"], actor, reason_text)
+    cleaned["_baseVersion"] = record["version_no"]
 
     correction_id = new_id()
     at = now_iso()
@@ -823,6 +866,8 @@ def decide_correction(
         return _correction_payload(correction_model.find(db, correction_id))
 
     changes = _correction_payload(correction)["changes"]
+    if changes.get("_baseVersion", record["version_no"]) != record["version_no"]:
+        raise ConflictError("申请后记录版本已变化，请重新申请")
     before = {
         "remark": record.get("remark"),
         "extra": vmodel.extra_of(db, record_id),
@@ -832,6 +877,10 @@ def decide_correction(
     version_no = int(record["version_no"]) + 1
 
     with db.transaction():
+        # 正式旧版本在任何更正前保留完整数据，历史 PDF 可绑定该版本。
+        if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
+            raise ConflictError("记录已更新，请重新申请更正")
+        evidence.save_revision(db, record_id, record["version_no"], get_record(db, record_id, actor=actor))
         if "remark" in changes:
             vmodel.set_remark(db, record_id, changes["remark"], version_no=version_no)
         else:
@@ -856,6 +905,13 @@ def decide_correction(
             vmodel.set_release_status(
                 db, record_id, compute_release_status(values))
 
+        if "measurements" in changes:
+            cleaned = measurement_review.clean_edits(db, record, changes["measurements"], actor, correction["reason"])
+            measurement_review.apply_edits(db, record, cleaned)
+        measurement_review.validate_record(db, vmodel.find(db, record_id))
+        if vmodel.find(db, record_id)["overall_result"] == "fail":
+            vmodel.set_release_status(db, record_id, "unusable")
+
         vmodel.insert_version(
             db,
             version_id=new_id(), verification_id=record_id,
@@ -876,6 +932,7 @@ def decide_correction(
             detail=f"批准受控更正：{record['record_no']}",
             client_ip=client_ip,
         )
+        evidence.save_revision(db, record_id, version_no, get_record(db, record_id, actor=actor))
     return get_record(db, record_id, actor=actor)
 
 
@@ -953,12 +1010,16 @@ def submit_record(
         raise ConflictError("总体结论未确定，不能提交复核")
     if vmodel.snapshot_of(db, record_id) is None:
         raise ConflictError("缺少配置快照，不能提交复核")
+    measurement_review.validate_record(db, record)
 
     version_no = int(record["version_no"]) + 1
     change_type = "resubmit" if record["status"] == "rejected" else "submit"
     at = now_iso()
 
     with db.transaction():
+        if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
+            raise ConflictError("记录已更新，请刷新后重新提交")
+        measurement_review.validate_record(db, vmodel.find(db, record_id))
         vmodel.mark_submitted(db, record_id, at=at, by=(actor or {}).get("id"),
                               version_no=version_no)
         vmodel.insert_version(
@@ -990,6 +1051,8 @@ def confirm_record(
     note: str | None = None,
     client_ip: str | None = None,
 ) -> dict:
+    if not has_permission((actor or {}).get("role", ""), "verification.confirm"):
+        raise ForbiddenError("没有复核确认权限")
     record = vmodel.find(db, record_id)
     if record is None:
         raise NotFoundError("记录不存在")
@@ -1006,10 +1069,15 @@ def confirm_record(
             f"记录必须包含 {GROUPS_REQUIRED * REPEATS_REQUIRED} 次测量，"
             f"实际 {len(measurements)} 次")
 
+    measurement_review.validate_record(db, record)
+
     version_no = int(record["version_no"]) + 1
     at = now_iso()
 
     with db.transaction():
+        if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
+            raise ConflictError("记录已更新，请刷新后重新确认")
+        measurement_review.validate_record(db, vmodel.find(db, record_id))
         vmodel.mark_confirmed(db, record_id, at=at, by=(actor or {}).get("id"),
                               version_no=version_no)
         vmodel.insert_version(
@@ -1031,6 +1099,7 @@ def confirm_record(
                    + (f"（意见：{note}）" if note else ""),
             client_ip=client_ip,
         )
+        evidence.save_revision(db, record_id, version_no, get_record(db, record_id, actor=actor))
 
     return get_record(db, record_id, actor=actor)
 
@@ -1187,7 +1256,12 @@ def _measurement_dict(row: dict) -> dict:
         "measuredAt": row["measured_at"],
         "videoOffsetSec": row["video_offset_sec"],
         "confidence": row["confidence"],
-        "needsReview": bool(row["needs_review"]),
+        "needsReview": measurement_review.needs_review(row),
+        "anomalies": measurement_review.anomalies(row),
+        "reviewedBy": row.get("reviewed_by"),
+        "reviewedAt": row.get("reviewed_at"),
+        "reviewNote": row.get("review_note"),
+        "original": json.loads(row["original_json"]) if row.get("original_json") else None,
         "isCorrected": bool(row["is_corrected"]),
     }
 
@@ -1199,11 +1273,34 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
     if not _can_view(actor or {}, record):
         raise ForbiddenError("没有查看该记录的权限")
 
+    frozen = json.loads(record.get("frozen_context") or "{}")
+    if frozen:
+        record["balance_serial"] = frozen["balance"]["serial_no"]
+        record["balance_model"] = frozen["balance"].get("model")
+        record["balance_range_type"] = frozen["balance"].get("range_type")
+        record["weight_set_no"] = frozen["weightSet"]["set_no"]
+        record["operator_name"] = frozen.get("operator", {}).get("name")
+
     measurements = [_measurement_dict(row)
                     for row in vmodel.measurements_of(db, record_id)]
     snapshot = vmodel.snapshot_of(db, record_id)
+    if snapshot and not frozen:
+        record["balance_serial"] = snapshot.get("balance_serial_no")
+        record["balance_model"] = snapshot.get("balance_model")
+        record["balance_range_type"] = None
+        record["weight_set_no"] = snapshot.get("weight_set_no")
     snapshot_weights = (vmodel.snapshot_weights_of(db, snapshot["id"])
                         if snapshot else [])
+    if len(measurements) < 9 and len(snapshot_weights) == 3:
+        # 旧部分草稿曾压缩缺测槽位；只读投影为固定九次位置，编辑时再事务化重排。
+        order = {_nominal_key(w["nominal_g"]): i for i, w in enumerate(
+            sorted(snapshot_weights, key=lambda w: w["nominal_g"], reverse=True), 1)}
+        for item in measurements:
+            group = order.get(_nominal_key(item["nominalG"]))
+            if group:
+                item["groupIndex"] = group
+                item["seq"] = (group - 1) * 3 + item["repeatIndex"]
+        measurements.sort(key=lambda item: item["seq"])
     versions = vmodel.versions_of(db, record_id)
     for version in versions:
         version["changeLabel"] = CHANGE_LABELS.get(version["change_type"],
@@ -1226,6 +1323,11 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
 
     header = {
         "id": record["id"],
+        "frozenContext": frozen,
+        "visualCandidates": json.loads(record.get("visual_candidates") or "[]"),
+        "pdfs": evidence.pdfs(db, record_id),
+        "revisions": [{"versionNo": r["version_no"], "createdAt": r["created_at"]}
+                      for r in evidence.revisions(db, record_id)],
         "recordNo": record["record_no"],
         "status": record["status"],
         "statusLabel": STATUS_LABELS.get(record["status"], record["status"]),
@@ -1324,6 +1426,7 @@ def trend(
             "recordId": row["verification_id"],
             "recordNo": row["record_no"],
             "date": row["verified_on"],
+            "measuredAt": row.get("measured_at"),
             "repeat": row["repeat_index"],
             "value": value,
             "lower": lower,

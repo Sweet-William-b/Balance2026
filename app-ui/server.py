@@ -45,6 +45,7 @@ from services import accounts as accounts_service
 from services import auth as auth_service
 from services import media as media_service
 from services import record_print
+from services import video_preview
 from services import security
 from services import tasks as tasks_service
 from services.errors import RequestFormatError, ServiceError
@@ -239,10 +240,10 @@ class Handler(SimpleHTTPRequestHandler):
             if request.actor is None:
                 return self.send_print_error(401, "请先登录")
             record_id = unquote(match.group(1))
-            payload = record_print.build_print_payload(
+            html = record_print.render_for_record(
                 request.db, actor=request.actor, record_id=record_id,
                 client_ip=request.client_ip)
-            return self.send_html(record_print.render_single_day_html(payload))
+            return self.send_html(html)
         except ServiceError as exc:
             return self.send_print_error(
                 getattr(exc, "http_status", 400), exc.message)
@@ -255,7 +256,7 @@ class Handler(SimpleHTTPRequestHandler):
     # ------------------------------------------------------------------ #
     def handle_video(self, method: str) -> None:
         parsed = urlparse(self.path)
-        match = re.match(r"^/api/records/([^/]+)/video$", parsed.path)
+        match = re.match(r"^/api/(records|video-previews|tasks)/([^/]+)/video$", parsed.path)
         if not match:
             return self.send_json({"error": "not_found", "message": "视频地址不合法"}, 404)
 
@@ -264,8 +265,13 @@ class Handler(SimpleHTTPRequestHandler):
             if request.actor is None:
                 return self.send_json(
                     {"error": "unauthorized", "message": "请先登录"}, 401)
-            record_id = unquote(match.group(1))
-            video = media_service.get_video(request.db, record_id, request.actor)
+            kind, identifier = match.group(1), unquote(match.group(2))
+            if kind == "video-previews":
+                video = video_preview.selected_video(request.actor, identifier)
+            elif kind == "tasks":
+                video = video_preview.task_video(request.db, request.actor, identifier)
+            else:
+                video = media_service.get_video(request.db, identifier, request.actor)
             download = (parse_qs(parsed.query).get("download") or [""])[0] == "1"
             return self.send_video(video, method=method, download=download)
         except ServiceError as exc:
@@ -298,6 +304,9 @@ class Handler(SimpleHTTPRequestHandler):
 
         length = max(0, end - start + 1) if size else 0
         filename = video["name"].replace('"', "")
+        ascii_filename = filename.encode("ascii", "ignore").decode("ascii")
+        if not ascii_filename or ascii_filename.startswith("."):
+            ascii_filename = "video" + path.suffix.lower()
         disposition = "attachment" if download else "inline"
 
         self.send_response(status)
@@ -307,7 +316,7 @@ class Handler(SimpleHTTPRequestHandler):
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Content-Disposition",
-                         f'{disposition}; filename="{filename}"; '
+                         f'{disposition}; filename="{ascii_filename}"; '
                          f"filename*=UTF-8''{quote(filename)}")
         self.send_header("Cache-Control", "private, no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -413,7 +422,7 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         if path.startswith("/print/records/"):
             return self.handle_print_record()
-        if path.startswith("/api/records/") and path.endswith("/video"):
+        if path.startswith(("/api/records/", "/api/video-previews/", "/api/tasks/")) and path.endswith("/video"):
             return self.handle_video("GET")
         if path.startswith("/api/v1/"):
             return self.handle_v1("GET")
@@ -423,7 +432,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path.startswith("/api/records/") and path.endswith("/video"):
+        if path.startswith(("/api/records/", "/api/video-previews/", "/api/tasks/")) and path.endswith("/video"):
             return self.handle_video("HEAD")
         return super().do_HEAD()
 

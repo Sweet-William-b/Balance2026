@@ -383,6 +383,7 @@ def task_payload(task: dict | None, *, stream: list[dict] | None = None) -> dict
         }
     payload = {
         "task_id": task["id"],
+        "video_url": f"/api/tasks/{task['id']}/video",
         "status": task["status"],
         "stage": task["stage"],
         "progress_percent": (round(float(task["progress_percent"]), 1)

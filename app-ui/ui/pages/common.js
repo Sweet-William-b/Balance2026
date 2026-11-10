@@ -101,6 +101,20 @@
     return box;
   }
 
+  /** 次要信息按需展开；原生 details 保留键盘和屏幕阅读器行为。 */
+  function disclosure(title, content, options) {
+    const settings = options || {};
+    const box = el('details', 'card disclosure');
+    box.open = Boolean(settings.open);
+    const summary = el('summary', 'disclosure-head');
+    summary.append(el('h2', null, title));
+    if (settings.meta) summary.append(el('span', 'disclosure-meta', settings.meta));
+    const body = el('div', 'disclosure-body');
+    (Array.isArray(content) ? content : [content]).filter(Boolean).forEach(node => body.append(node));
+    box.append(summary, body);
+    return box;
+  }
+
   function button(label, opts) {
     const options = opts || {};
     const node = el('button',
@@ -414,7 +428,7 @@
   global.UI = {
     el, clear, api, toast, pageHead, card, button, badge, cell,
     fmtDateTime, fmtDate, fmtClock, fmtBytes, fmtNumber,
-    table, empty, kvGrid, filterSelect, filterInput,
+    table, empty, kvGrid, filterSelect, filterInput, disclosure,
     modal, dialog, confirmAction, pager,
     ROLE_LABELS, ACTION_LABELS, RESULT_LABELS,
   };

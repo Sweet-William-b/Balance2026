@@ -1,8 +1,8 @@
-"""P6：天平配置改为只由管理员维护的回归测试。
+"""P6：天平配置改为只由复核人员维护的回归测试。
 
 覆盖：
-  - 管理员可读/新增/修改/停用天平与砝码套装；
-  - 复核人员、校验人员不能维护；
+  - 复核人员可读/新增/修改/停用天平与砝码套装；
+  - 管理员、校验人员不能维护；
   - 按量程绑定砝码套装；
   - 记录模板读取权限；
   - 配置变更写审计。
@@ -74,27 +74,27 @@ reviewer = login("reviewer")
 operator = login("operator")
 
 print("=" * 76)
-print("① 天平配置权限：只有管理员可维护")
+print("① 天平配置权限：只有复核人员可维护")
 print("=" * 76)
-status, payload = call("GET", "/api/balances", actor=admin)
-check("管理员能读取天平清单", status == 200, f"status={status}")
+status, payload = call("GET", "/api/balances", actor=reviewer)
+check("复核人员能读取天平清单", status == 200, f"status={status}")
 check("  初始为空", payload.get("balances") == [], str(payload.get("balances")))
-check("复核人员不能读取天平清单",
-      forbidden("GET", "/api/balances", actor=reviewer))
+check("管理员不能读取天平清单",
+      forbidden("GET", "/api/balances", actor=admin))
 check("校验人员不能读取天平清单",
       forbidden("GET", "/api/balances", actor=operator))
-check("复核人员不能读取砝码套装",
-      forbidden("GET", "/api/weight-sets", actor=reviewer))
+check("管理员不能读取砝码套装",
+      forbidden("GET", "/api/weight-sets", actor=admin))
 
 print("=" * 76)
-print("② 管理员维护砝码套装与天平")
+print("② 复核人员维护砝码套装与天平")
 print("=" * 76)
-status, payload = call("POST", "/api/weight-sets", actor=admin, body={
-    "setNo": "ADMIN-SET", "nominals": [200, 50, 10], "note": "管理员维护",
+status, payload = call("POST", "/api/weight-sets", actor=reviewer, body={
+    "setNo": "ADMIN-SET", "nominals": [200, 50, 10], "note": "复核人员维护",
 })
 check("新增砝码套装 → 201", status == 201, f"status={status}")
 set_id = payload["weightSet"]["id"]
-status, payload = call("POST", "/api/balances", actor=admin, body={
+status, payload = call("POST", "/api/balances", actor=reviewer, body={
     "serialNo": "ADMIN-BAL-001", "model": "FA2204B", "department": "分析室",
     "rangeType": "single", "ruleVersion": "V1.0",
     "ranges": [{
@@ -111,26 +111,26 @@ check("  按量程固定三个砝码",
       len(balance["ranges"][0].get("usedWeights") or []) == 3,
       str(balance["ranges"][0].get("usedWeights")))
 
-check("复核人员不能新增天平",
-      forbidden("POST", "/api/balances", actor=reviewer, body={
+check("管理员不能新增天平",
+      forbidden("POST", "/api/balances", actor=admin, body={
           "serialNo": "REVIEWER-BAL", "rangeType": "single",
           "ranges": [{"maxValueG": 220, "divisionMg": 0.1}]}))
-status, payload = call("PATCH", f"/api/balances/{balance['id']}", actor=admin,
+status, payload = call("PATCH", f"/api/balances/{balance['id']}", actor=reviewer,
                        body={"department": "分析二室"})
-check("管理员能修改天平", status == 200
+check("复核人员能修改天平", status == 200
       and payload["balance"]["department"] == "分析二室", f"status={status}")
-check("复核人员不能修改天平",
-      forbidden("PATCH", f"/api/balances/{balance['id']}", actor=reviewer,
+check("管理员不能修改天平",
+      forbidden("PATCH", f"/api/balances/{balance['id']}", actor=admin,
                 body={"department": "越权"}))
 
 print("=" * 76)
 print("③ 停用不删除")
 print("=" * 76)
-status, payload = call("POST", f"/api/balances/{balance['id']}/status", actor=admin,
+status, payload = call("POST", f"/api/balances/{balance['id']}/status", actor=reviewer,
                        body={"active": False})
-check("管理员可停用天平", status == 200
+check("复核人员可停用天平", status == 200
       and payload["balance"]["status"] == "disabled", f"status={status}")
-status, payload = call("GET", "/api/balances", actor=admin)
+status, payload = call("GET", "/api/balances", actor=reviewer)
 check("停用后仍在清单里（保留历史）",
       any(item["id"] == balance["id"] and item["status"] == "disabled"
           for item in payload["balances"]))
@@ -138,10 +138,10 @@ check("停用后仍在清单里（保留历史）",
 print("=" * 76)
 print("④ 记录模板读取权限")
 print("=" * 76)
-status, payload = call("GET", "/api/templates", actor=admin)
-check("管理员能读取模板（用于天平绑定）", status == 200, f"status={status}")
-status, _ = call("GET", "/api/templates", actor=reviewer)
-check("复核人员仍可读取/管理模板", status == 200, f"status={status}")
+status, payload = call("GET", "/api/templates", actor=reviewer)
+check("复核人员能读取模板（用于天平绑定）", status == 200, f"status={status}")
+status, _ = call("GET", "/api/templates", actor=admin)
+check("管理员仍可读取模板", status == 200, f"status={status}")
 check("校验人员不能读取模板",
       forbidden("GET", "/api/templates", actor=operator))
 

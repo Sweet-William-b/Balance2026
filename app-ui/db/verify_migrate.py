@@ -82,11 +82,11 @@ check("应用了全部迁移", result["applied"] == [m.version for m in MIGRATIO
       str(result["applied"]))
 tables = [r["name"] for r in db.query(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-check("建出 22 张表", len(tables) == 22, f"实得 {len(tables)}")
+check("建出 23 张表", len(tables) == 23, f"实得 {len(tables)}")
 
 section("③ 加固触发器就位")
 triggers = [r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='trigger'")]
-check("触发器 8 个", len(triggers) == 8, f"实得 {len(triggers)}")
+check("触发器 12 个", len(triggers) == 12, f"实得 {len(triggers)}")
 for name in ("trg_audit_log_no_update", "trg_verification_no_delete_confirmed"):
     check(f"  含 {name}", name in triggers)
 
@@ -145,7 +145,7 @@ check("版本不变", result2["version"] == before, f"version={result2['version'
 check("无待应用迁移", result2["applied"] == [], str(result2["applied"]))
 check("pending() 为空", pending(db) == [])
 triggers2 = [r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='trigger'")]
-check("触发器没有重复创建", len(triggers2) == 8, f"实得 {len(triggers2)}")
+check("触发器没有重复创建", len(triggers2) == 12, f"实得 {len(triggers2)}")
 
 section("⑧ 备份")
 destination = backup(db, tag="test")

@@ -208,7 +208,7 @@ PERMISSIONS: dict[str, frozenset[str]] = {
         "user.view", "user.create", "user.edit", "user.disable", "user.reset_password",
         "audit.view",
         "backup.run", "task.monitor",
-        "balance.manage", "weight_set.manage", "template.read",
+        "template.read",
     }),
     "operator": frozenset({
         "session.view",
@@ -218,6 +218,7 @@ PERMISSIONS: dict[str, frozenset[str]] = {
         "record.query", "record.trend",
     }),
     "reviewer": frozenset({
+        "balance.manage", "weight_set.manage",
         "session.view",
         "verification.view_all", "verification.confirm", "verification.reject",
         "correction.approve",
@@ -301,7 +302,7 @@ MENU_GROUPS: tuple[dict[str, Any], ...] = (
             {"key": "config.templates", "label": "记录模板", "route": "#/config/templates",
              "roles": ("reviewer",)},
             {"key": "config.balance", "label": "天平清单", "route": "#/config/balance",
-             "roles": ("admin",)},
+             "roles": ("reviewer",)},
             {"key": "config.tasks", "label": "任务队列", "route": "#/config/tasks",
              "roles": ("admin", "reviewer")},
             {"key": "config.users", "label": "人员与权限", "route": "#/config/users",

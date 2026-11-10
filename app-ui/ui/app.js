@@ -32,6 +32,9 @@ const el = {
   // 阶段与徽标
   videoBadge:  $('video-badge'),
   dropzone:    $('dropzone'),
+  videoPreview: $('video-preview'),
+  videoPreviewError: $('video-preview-error'),
+  videoPreviewDownload: $('video-preview-download'),
   dzEmpty:     $('dz-empty'),
   dzFilled:    $('dz-filled'),
   dzFile:      $('dz-file'),
@@ -295,6 +298,7 @@ function stopMediaPlayback() {
   document.querySelectorAll('video, audio').forEach((media) => {
     try {
       media.pause();
+      if (media === el.videoPreview) return;
       media.removeAttribute('src');
       media.load();
     } catch (err) { /* 已卸载的媒体元素忽略 */ }
@@ -656,10 +660,10 @@ function setPhase(phase) {
   el.videoBadge.className = `badge ${cls}`;
 
   const infoBadges = {
-    idle:    ['导入前确认', 'badge-amber'],
-    ready:   ['导入前确认', 'badge-amber'],
+    idle:    ['待识别', ''],
+    ready:   ['待识别', ''],
     running: ['识别中', 'badge-blue'],
-    done:    ['已确认', 'badge-ok'],
+    done:    ['已识别', 'badge-ok'],
     failed:  ['未完成', 'badge-red'],
     stopped: ['未完成', 'badge-amber'],
   };
@@ -673,7 +677,14 @@ function setPhase(phase) {
    ══════════════════════════════════════════════════════════════════════ */
 
 function renderVideo(video) {
+  const progressPanel = document.getElementById('video-progress');
+  if (progressPanel) progressPanel.hidden = !video;
   if (!video) {
+    el.videoPreview.pause();
+    el.videoPreview.removeAttribute('src');
+    el.videoPreview.load();
+    el.videoPreviewError.classList.add('is-hidden');
+    el.videoPreviewDownload.removeAttribute('href');
     el.dzEmpty.classList.remove('is-hidden');
     el.dzFilled.classList.add('is-hidden');
     el.dropzone.classList.remove('has-file');
@@ -689,6 +700,7 @@ function renderVideo(video) {
   el.dzEmpty.classList.add('is-hidden');
   el.dzFilled.classList.remove('is-hidden');
   el.dropzone.classList.add('has-file');
+  updateVideoPreview(video.preview_url || video.task_video_url);
   el.dzFile.textContent = dash(video.name || video.path);
   setText(el.videoName, video.name || video.path);
   setText(el.videoSize, formatSize(video.size_bytes));
@@ -705,6 +717,15 @@ function renderVideo(video) {
 
   el.btnRun.disabled = false;
   setPhase(STATE.phase === 'done' ? 'done' : 'ready');
+}
+
+/** 相同视频不重新 load，避免轮询、识别状态刷新或取消选择打断播放。 */
+function updateVideoPreview(url) {
+  if (!url || el.videoPreview.getAttribute('src') === url) return;
+  el.videoPreviewError.classList.add('is-hidden');
+  el.videoPreview.src = url;
+  el.videoPreviewDownload.href = `${url}?download=1`;
+  el.videoPreview.load();
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -788,6 +809,8 @@ const TIME_STATUS_LABEL = {
 };
 
 function renderIdentity(result) {
+  const infoCard = document.getElementById('info-card');
+  if (infoCard) infoCard.dataset.ready = String(Boolean(result));
   const balanceId = result && result.balanceId;
   const operatorId = result && result.operatorId;
   const sources = (result && result.identitySources) || {};
@@ -930,8 +953,8 @@ function renderResult(result) {
     const tdStatus = document.createElement('td');
     const badge = document.createElement('span');
     const ok = m.status === 'matched';
-    badge.className = `badge ${ok ? 'badge-ok' : 'badge-red'}`;
-    badge.textContent = ok ? 'matched' : 'unmatched';
+    badge.className = `badge ${m.needsReview ? 'badge-amber' : ok ? 'badge-ok' : 'badge-red'}`;
+    badge.textContent = m.needsReview ? '待人工核对' : ok ? 'matched' : 'unmatched';
     tdStatus.appendChild(badge);
     tr.appendChild(tdStatus);
 
@@ -1186,6 +1209,7 @@ function adaptRecord(detail) {
     status: item.raw_value === null ? 'unmatched' : 'matched',
     relation: item.measurement_time || '',
     reason: (item.anomalies || []).join(' / '),
+    needsReview: Boolean(item.needs_review),
   }));
 
   const groups = new Map();
@@ -1250,12 +1274,17 @@ async function syncTaskRecord(recordId) {
     el.recordRemark.value = (detail.remark || '').trim() || '无';
   }
   STATE.recordReady = detail.overall_result !== null
-    && adapted.matched === adapted.total;
+    && adapted.matched === adapted.total
+    && !(detail.measurements || []).some(item => item.needs_review);
   STATE.recordSubmitted = detail.record_status !== 'draft';
   if (el.recordHint) {
     el.recordHint.textContent = `记录 ${detail.record_no}`
       + ` · ${RECORD_STATUS_LABEL[detail.record_status] || detail.record_status}`
       + (STATE.recordReady ? '' : ' · 识别不完整，需人工核对');
+    const open = document.createElement('button'); open.type = 'button'; open.className = 'btn btn-ghost';
+    open.textContent = '核对测量 / 填写使用前条件';
+    open.addEventListener('click', () => openRecord(detail.record_id));
+    el.recordHint.append(document.createTextNode('　'), open);
   }
   updateSubmitAvailability();
   return {
@@ -1332,6 +1361,7 @@ async function startRun() {
     }
 
     STATE.taskId = data.task_id;
+    STATE.video.task_video_url = data.video_url;
     STATE.taskStartedAt = Date.now();
     saveTaskState();
     appendLine(el.log, logRow(`[任务] 已创建 ${data.task_id}，等待处理`));
@@ -1381,6 +1411,10 @@ async function pollOnce() {
 }
 
 function applyTask(task) {
+  if (STATE.video && task.video_url) {
+    STATE.video.task_video_url = task.video_url;
+    if (!el.videoPreview.getAttribute('src') || el.videoPreview.error) updateVideoPreview(task.video_url);
+  }
   const stage = task.stage || '';
   if (task.message && task.message !== STATE.taskMessage) {
     STATE.taskMessage = task.message;
@@ -1560,8 +1594,8 @@ async function restoreOnBoot() {
   if (!saved || !saved.id) return;
 
   if (saved.video && !STATE.video) {
-    STATE.video = saved.video;
-    renderVideo(saved.video);
+    STATE.video = { ...saved.video, preview_url: saved.video.task_video_url || saved.video.preview_url };
+    renderVideo(STATE.video);
   }
   STATE.taskId = saved.id;
   STATE.taskStartedAt = saved.startedAt || Date.now();
@@ -1817,6 +1851,9 @@ async function boot() {
   clearNotice();
 
   el.btnPick.addEventListener('click', pickVideo);
+  el.videoPreview.addEventListener('error', () => {
+    if (el.videoPreview.getAttribute('src')) el.videoPreviewError.classList.remove('is-hidden');
+  });
   el.btnSample.addEventListener('click', toggleSample);
   el.btnRun.addEventListener('click', startRun);
   el.btnStop.addEventListener('click', () => { if (STATE.sampleMode) toggleSample(); else stopRun(); });

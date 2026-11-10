@@ -16,6 +16,8 @@ APP = Path(__file__).resolve().parent.parent
 
 #: (脚本相对路径, 说明)
 SUITE = (
+    ("tests/verify_video_preview.py", "选中视频预览 · 鉴权、Range、识别期间与恢复"),
+    ("tests/verify_acceptance.py", "验收缺陷 · 业务拦截、核对、历史版本、PDF、迁移"),
     ("db/verify_schema.py",       "P0 · 表结构、约束、触发器"),
     ("db/verify_migrate.py",      "P0 · 连接层、迁移、事务、备份"),
     ("tests/verify_picker.py",    "P1 · 文件对话框（位置不可用那个 bug）"),

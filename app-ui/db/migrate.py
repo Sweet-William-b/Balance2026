@@ -32,6 +32,7 @@ sqlite3 的 ``executescript`` 会**先隐式提交当前事务**，所以它没�
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         description="记录模板、天平模板绑定、按量程砝码",
         script="migrations/005_record_template.sql",
     ),
+    Migration(6, "验收修复：凭证快照、核对证据、正式版本及 PDF", "migrations/006_acceptance.sql"),
 )
 
 
@@ -197,12 +199,31 @@ def _apply(db: SQLiteDatabase, migration: Migration) -> None:
 
     with db.transaction():
         for statement in statements:
-            db.execute(statement)
+            if migration.version == 1:
+                db.execute(statement)
+            else:
+                _compatible_statement(db, statement)
         db.execute(
             "INSERT INTO schema_version (version, applied_at, description) "
             "VALUES (?, ?, ?)",
             (migration.version, now_iso(), migration.description),
         )
+
+
+def _compatible_statement(db, statement):
+    """重叠分支的既有列保留；未知同名表结构明确拒绝，不做猜测转换。"""
+    alter = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", statement, re.I)
+    create = re.match(r"CREATE TABLE (\w+)", statement, re.I)
+    if alter and alter[2] in db.column_names(alter[1]):
+        return
+    if create and db.table_exists(create[1]):
+        expected = set(re.findall(r"^\s*(\w+)\s+(?:VARCHAR|NUMERIC|INTEGER|SMALLINT|BIGINT|TEXT)\b", statement, re.I | re.M))
+        missing = expected - set(db.column_names(create[1]))
+        if missing:
+            raise DatabaseError(f"未知旧表结构 {create[1]}，缺少列：{', '.join(sorted(missing))}；请使用受控转换")
+        return
+    statement = re.sub(r"^(CREATE (?:UNIQUE )?INDEX) ", r"\1 IF NOT EXISTS ", statement, count=1, flags=re.I)
+    db.execute(statement)
 
 
 def ensure_triggers(db: SQLiteDatabase) -> bool:
@@ -216,6 +237,8 @@ def ensure_triggers(db: SQLiteDatabase) -> bool:
     if not script_path.is_file():
         return False
     db.executescript(script_path.read_text(encoding="utf-8"))
+    if db.table_exists("record_revision"):
+        db.executescript((DB_DIR / "triggers.acceptance.sqlite.sql").read_text(encoding="utf-8"))
     return True
 
 
@@ -224,6 +247,9 @@ def migrate(db: SQLiteDatabase, *, do_backup: bool = True) -> list[Migration]:
 
     只有在**升级已有数据库**时才自动备份；全新建库不需要备份。
     """
+    version = current_version(db)
+    if version > MIGRATIONS[-1].version:
+        raise DatabaseError("数据库版本高于当前程序，拒绝降级打开")
     todo = pending(db)
     if not todo:
         return []
@@ -232,8 +258,19 @@ def migrate(db: SQLiteDatabase, *, do_backup: bool = True) -> list[Migration]:
         destination = backup(db, tag="before-migrate")
         print(f"升级前已备份：{destination}")
 
-    for migration in todo:
-        _apply(db, migration)
+    # 旧分支曾复用版本号。先按实际结构补齐其声称已执行的迁移，
+    # 不重写历史版本行；整个升级失败时回滚所有结构变更。
+    with db.transaction():
+        if version:
+            for table in ("user_account", "verification", "balance", "file_object"):
+                if not db.table_exists(table):
+                    raise DatabaseError(f"未知旧库结构，缺少 {table}；请使用受控转换")
+            for migration in MIGRATIONS[1:version]:
+                script = (DB_DIR / migration.script).read_text(encoding="utf-8")
+                for statement in split_statements(script):
+                    _compatible_statement(db, statement)
+        for migration in todo:
+            _apply(db, migration)
     return todo
 
 

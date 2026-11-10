@@ -40,7 +40,7 @@
     const taskCard = UI.card('最近识别任务');
     state.taskBox = UI.el('div');
     taskCard.append(state.taskBox);
-    root.append(taskCard);
+    root.append(UI.disclosure('最近识别任务', Array.from(taskCard.children).slice(1)));
 
     load(state);
   }

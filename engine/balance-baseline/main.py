@@ -305,6 +305,9 @@ def run(args):
     progress("[5/5] 匹配称量事件、解析日期时间并保存结果……")
     events = parse_events(segments, config["asr"]["merge_gap_seconds"], config["asr"]["min_event_seconds"])
     measurements = match_events(events, detector.segments, config["matching"], rows, config["stability"])
+    from src.visual_candidates import visual_candidates
+    candidates = visual_candidates(detector.segments, max(config["stability"]["stable_seconds"], 3.0))
+    write_json(out / "visual_candidates.json", candidates)
     time_origin = resolve_time_origin(meta, segments, config.get("time", {}))
     annotate_times(time_origin, measurements, events, detector.segments, rows)
     write_json(out / "time_origin.json", time_origin)
@@ -363,6 +366,7 @@ def run(args):
                "wall_seconds": time.perf_counter() - wall_started,
                "total_seconds": time.perf_counter() - started}
     write_json(out / "result.json", {**identity, "measurements": measurements,
+                                  "visual_candidates": candidates,
                                   "warnings": warnings, "metrics": metrics, "asr_info": asr_info,
                                   "time_origin": time_origin,
                                   "identity_sources": identity_sources, "vision_identity": vision_identity,

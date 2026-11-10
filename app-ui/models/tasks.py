@@ -53,6 +53,11 @@ def find(db: SQLiteDatabase, task_id: str) -> dict | None:
     return db.query_one(f"{_SELECT}WHERE t.id = ?", (task_id,))
 
 
+def video_file_of(db: SQLiteDatabase, task_id: str) -> dict | None:
+    return db.query_one("SELECT f.* FROM recognition_task t JOIN file_object f ON f.id=t.video_file_id WHERE t.id=?",
+                        (task_id,))
+
+
 def find_by_client(db: SQLiteDatabase, user_id: str,
                    client_request_id: str) -> dict | None:
     return db.query_one(

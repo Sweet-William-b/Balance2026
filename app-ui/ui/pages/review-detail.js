@@ -253,8 +253,14 @@
     const canSubmit = isOwner && role === 'operator'
       && ['draft', 'rejected'].includes(record.status)
       && measurements.length === 9
+      && !measurements.some(m => m.needsReview)
       && Boolean(record.overallResult);
     const actions = UI.el('div', 'actions');
+    if (isOwner && role === 'operator') {
+      actions.append(UI.button(record.status === 'confirmed' ? '申请测量更正' : '核对 / 修正测量', {
+        onClick: () => global.MeasurementEditor.open(data, () => load(root, recordId)),
+      }));
+    }
     if (isOwner && role === 'operator' && record.status === 'confirmed') {
       actions.append(UI.button('申请更正', {
         onClick: () => openCorrection(root, recordId, record),
@@ -297,27 +303,27 @@
 
     const head = UI.el('div', 'page-head');
     const left = UI.el('div');
-    left.append(UI.el('h1', 'mono', record.recordNo));
-    left.append(UI.el('p', null,
-      `${record.verifiedOn} · ${record.statusLabel} · 版本 v${record.versionNo}`));
+    left.className = 'record-heading';
+    left.append(UI.el('h1', 'mono', record.recordNo), Review.statusBadge(record));
+    left.append(Review.judgeBadge(record.overallResult, record.resultLabel));
     head.append(left, actions);
     root.append(head);
 
     /* ── 基本信息 ─────────────────────────────────────────────── */
-    const infoCard = UI.card('记录信息');
-    infoCard.append(Review.recordTitle(record));
+    const infoCard = UI.el('section', 'card record-summary');
+    infoCard.setAttribute('aria-label', '记录信息');
     infoCard.append(Review.recordMeta(record));
     if (record.operatorIdentityStatus === 'matched') {
-      infoCard.append(UI.el('p', 'notice is-info',
-        `人员核验：已核验（视频人员编号 ${record.videoOperatorNo || '—'}）`));
+      const verified = UI.el('span', 'identity-note', `人员已核验 · ${record.videoOperatorNo || '—'}`);
+      infoCard.append(verified);
     } else if (record.operatorIdentityStatus === 'unverified') {
       infoCard.append(UI.el('p', 'notice is-warn',
         '人员核验：未核验（视频开头 30 秒未识别到人员编号）'));
     }
-    if (record.taskId) {
-      infoCard.append(UI.el('p', 'card-note', `来源任务：${record.taskId}`));
-    }
     root.append(infoCard);
+    const workspace = UI.el('div', 'record-workspace');
+    const support = UI.el('aside', 'record-support');
+    support.setAttribute('aria-label', '使用前条件与视频证据');
 
     /* ── 使用前条件 ───────────────────────────────────────────── */
     const extra = record.extra || {};
@@ -348,19 +354,24 @@
       extraCard.append(UI.el('p', 'card-note',
         `当天是否可使用：${record.releaseStatus === 'usable' ? '可使用' : '不可使用'}`));
     }
-    root.append(extraCard);
+    support.append(extraCard);
 
     /* ── 视频证据 ─────────────────────────────────────────────── */
     const evidenceCard = UI.card('视频证据');
     const evidence = Review.evidenceBar(record, measurements);
     const videoEl = evidence.querySelector('video');
     evidenceCard.append(evidence);
-    root.append(evidenceCard);
+    support.append(evidenceCard);
 
     /* ── 测量与判定 ───────────────────────────────────────────── */
     const measureCard = UI.card('测量与判定');
     measureCard.append(Review.measurementTable(groups, videoEl));
-    root.append(measureCard);
+    workspace.append(measureCard, support);
+    root.append(workspace);
+    if (measurements.some(item => item.needsReview) || measurements.length !== 9) {
+      measureCard.querySelector('.card-head').after(UI.el('p', 'notice is-error', '识别结果需要人工核对：请核对缺测、时间或低置信项。'));
+    }
+    const archive = global.MeasurementEditor.archivePanel(data, () => load(root, recordId));
 
     /* ── 结论、备注与意见 ─────────────────────────────────────── */
     const resultCard = UI.card('结论与意见');
@@ -376,13 +387,10 @@
     const fieldLabel = (key, fallback) => templateField(key).label || fallback;
     const visible = (key) => templateField(key).visible !== false;
     const conclusionRows = [];
-    if (visible('overall_result')) {
-      conclusionRows.push([fieldLabel('overall_result', '总体结论'), record.resultLabel]);
-    }
     if (visible('release_status')) {
       conclusionRows.push([fieldLabel('release_status', '使用前放行'),
         record.releaseStatus === null || record.releaseStatus === undefined
-          ? '未评估' : record.releaseStatus]);
+          ? '未评估' : record.releaseStatus === 'usable' ? '可使用' : '不可使用']);
     }
     if (visible('remark')) {
       conclusionRows.push([fieldLabel('remark', '备注'), record.remark || '无']);
@@ -404,12 +412,20 @@
       resultCard.append(UI.el('p', 'notice is-warn',
         `退回原因：${record.rejectReason}`));
     }
-    root.append(resultCard);
+    root.append(UI.disclosure('备注与复核信息', Array.from(resultCard.children).slice(1), {
+      meta: record.rejectReason ? '有退回意见' : record.reviewer && record.reviewer.name || '',
+      open: Boolean(record.rejectReason || record.remark && record.remark !== '无'),
+    }));
+    const remarkAction = resultCard.querySelector('.card-head .btn');
+    if (remarkAction) root.lastElementChild.querySelector('.disclosure-body').prepend(remarkAction);
+    if (archive) root.append(archive);
 
     /* ── 版本痕迹 ─────────────────────────────────────────────── */
     const versionCard = UI.card('版本痕迹');
     versionCard.append(Review.versionsTable(record.versions));
-    root.append(versionCard);
+    root.append(UI.disclosure('版本记录', Array.from(versionCard.children).slice(1), {
+      meta: `v${record.versionNo} · ${(record.versions || []).length} 次变更`,
+    }));
 
     /* ── 配置快照 ─────────────────────────────────────────────── */
     const snapshot = record.snapshot;
@@ -446,7 +462,9 @@
         snapshotCard.append(wrap);
       }
     }
-    root.append(snapshotCard);
+    const snapshotContent = Array.from(snapshotCard.children).slice(1);
+    if (record.taskId) snapshotContent.push(UI.el('p', 'card-note', `来源任务：${record.taskId}`));
+    root.append(UI.disclosure('校验配置', snapshotContent, { meta: snapshot && snapshot.rule_version || '' }));
   }
 
   global.BalancePages = global.BalancePages || {};

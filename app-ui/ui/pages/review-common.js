@@ -209,6 +209,14 @@
           'num subtle'));
         const judge = UI.el('td');
         judge.append(judgeBadge(item.judgement, item.judgementLabel));
+        if (item.needsReview) {
+          judge.append(UI.badge(item.anomalies && item.anomalies.includes('low_confidence')
+            ? '低置信待核对' : '待核对', 'amber'));
+        } else if (item.reviewedAt) {
+          const reviewed = UI.el('span', 'review-mark', '已人工核对');
+          reviewed.title = `核对时间：${UI.fmtDateTime(item.reviewedAt)}${item.reviewNote ? ' · ' + item.reviewNote : ''}`;
+          judge.append(reviewed);
+        }
         tr.append(judge);
 
         const seek = UI.el('td');
@@ -247,9 +255,21 @@
       tr.append(UI.cell(`v${version.version_no}`, 'num'));
       tr.append(UI.cell(version.changeLabel || version.change_type));
       tr.append(UI.cell(UI.fmtDateTime(version.changed_at)));
-      const detail = [version.reason, version.before_value, version.after_value]
-        .filter(Boolean).join('　');
-      tr.append(UI.cell(detail || '—', 'subtle'));
+      const detail = UI.el('td', 'version-detail');
+      detail.append(UI.el('span', null, version.reason || version.changeLabel || '记录状态更新'));
+      if (version.before_value || version.after_value) {
+        const changes = UI.el('details', 'change-details');
+        changes.append(UI.el('summary', null, '查看变更'));
+        [['修改前', version.before_value], ['修改后', version.after_value]].forEach(([label, value]) => {
+          if (!value) return;
+          const section = UI.el('div'); section.append(UI.el('b', null, label));
+          let text = value;
+          try { text = JSON.stringify(JSON.parse(value), null, 2); } catch (_) { /* 状态流转保留原文 */ }
+          section.append(UI.el('pre', 'change-value', text)); changes.append(section);
+        });
+        detail.append(changes);
+      }
+      tr.append(detail);
       tbody.append(tr);
     });
     return wrap;

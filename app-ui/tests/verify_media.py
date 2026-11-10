@@ -18,6 +18,8 @@ sys.path.insert(0, str(APP))
 
 from db import bootstrap, connect                          # noqa: E402
 from services import files as files_service                # noqa: E402
+from models import verification as vmodel
+from db import now_iso
 
 TEMP = APP / ".cache" / "mediatest"
 DB_PATH = TEMP / "balance.db"
@@ -102,6 +104,10 @@ try:
     if record is None:
         raise SystemExit("娌℃湁鍙敤浜庡獟浣撴祴璇曠殑璁板綍")
     owner_login = record["owner_login"]
+    # 打印夹具显式填写必填条件；缺失时拒绝导出由验收专项测试覆盖。
+    vmodel.upsert_extra(db, record["id"], cleanliness="ok", level_status="ok",
+                       inner_calib_result="pass", outer_calib_result="pass",
+                       abnormal_note="媒体回归合成样例，异常已登记", at=now_iso(), by=record["operator_id"])
     other_login = "lier" if owner_login == "liyi" else "liyi"
 
     media_dir = TEMP / "files" / "videos"

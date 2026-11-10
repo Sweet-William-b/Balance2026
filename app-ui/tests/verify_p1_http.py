@@ -288,7 +288,7 @@ try:
     status, payload = api("GET", "/api/session")
     items = [i for g in (payload.get("menu") or []) for i in g["items"]]
     check("  目录仍是 13 项（不裁剪）", len(items) == 13, f"{len(items)} 项")
-    check("  复核人员可用 6 项", sum(1 for i in items if i["enabled"]) == 6)
+    check("  复核人员可用 7 项", sum(1 for i in items if i["enabled"]) == 7)
     check("  新建校验被置灰",
           next(i for i in items if i["key"] == "workbench.new")["enabled"] is False)
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import shutil
 import sys
 from pathlib import Path
+from datetime import datetime, timedelta
 
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
@@ -100,7 +101,7 @@ def measurement(nominal: float, display: str, unit: str = "g", seconds: float = 
         "display_unit": unit,
         "display_decimal_places": decimals,
         "measured_value": value,
-        "measurement_datetime": None,
+        "measurement_datetime": (datetime.fromisoformat("2026-10-21T10:00:00+08:00") + timedelta(seconds=seconds)).isoformat(timespec="seconds"),
         "display_reading_timestamp": seconds,
         "confidence": 0.95,
     }
@@ -124,6 +125,13 @@ def make_result(*, groups=None, unit: str = "g", date: str = "2026-10-21") -> di
         "time_origin": {"status": "date_only", "calendar_date": date},
         "measurements": measurements,
     }
+
+
+def fill_conditions(record_id, actor):
+    # 正式提交夹具显式满足新必填规则；另有专项测试验证缺失时被拒绝。
+    service.set_conditions(db, actor=actor, record_id=record_id, cleanliness="ok",
+        level_status="ok", inner_calib_result="pass", outer_calib_result="pass",
+        abnormal_note="合成超差样例，已登记并停用待检修")
 
 
 # --------------------------------------------------------------------------- #
@@ -220,6 +228,7 @@ check("只有那一条判不合格",
       sum(1 for m in over["measurements"] if m["judgement"] == "fail") == 1)
 
 # 推进到已确认，供后面的“按结论筛选”和趋势使用
+fill_conditions(over["record"]["id"], operator)
 service.submit_record(db, actor=operator, record_id=over["record"]["id"])
 service.confirm_record(db, actor=reviewer, record_id=over["record"]["id"])
 
@@ -264,6 +273,7 @@ record_id = record["id"]
 expect_error("别人不能提交我的记录", ForbiddenError, service.submit_record,
              db, actor=operator2, record_id=record_id)
 
+fill_conditions(record_id, operator)
 submitted = service.submit_record(db, actor=operator, record_id=record_id)["record"]
 check("提交后进入待复核", submitted["status"] == "pending_review",
       submitted["statusLabel"])
@@ -297,6 +307,7 @@ reject_target = service.create_from_run(
         ("10.0001", "10.0000", "10.0001"),
     )), weight_set_id=weight_set_id, verified_on="2026-10-22")
 reject_id = reject_target["record"]["id"]
+fill_conditions(reject_id, operator)
 service.submit_record(db, actor=operator, record_id=reject_id)
 
 expect_error("退回必须填原因", ValidationError, service.reject_record,
@@ -326,6 +337,7 @@ second = service.create_from_run(
         ("50.0001", "50.0001", "50.0001"),
         ("10.0000", "10.0000", "10.0000"),
     )), weight_set_id=weight_set_id, verified_on="2026-10-22")["record"]
+fill_conditions(second["id"], operator2)
 service.submit_record(db, actor=operator2, record_id=second["id"])
 
 pending = service.list_records(db, actor=reviewer, statuses=["pending_review"])
@@ -379,6 +391,7 @@ check("POST /api/records → 201", status == 201, f"status={status}")
 api_record_id = (payload.get("record") or {}).get("id")
 check("  返回记录号", (payload.get("record") or {}).get("recordNo")
       == "R-20261023-001", str((payload.get("record") or {}).get("recordNo")))
+fill_conditions(api_record_id, operator)
 status, payload = call("POST", f"/api/records/{api_record_id}/submit", actor=operator,
                        body={})
 check("POST .../submit → 200", status == 200, f"status={status}")

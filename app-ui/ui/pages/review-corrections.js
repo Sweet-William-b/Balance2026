@@ -82,9 +82,11 @@
   }
 
   function changeText(changes) {
-    const keys = Object.keys(changes || {});
+    const keys = Object.keys(changes || {}).filter(key => !key.startsWith('_'));
     if (!keys.length) return '—';
-    return keys.map((key) => `${FIELD_LABEL[key] || key}=${changes[key]}`).join('；');
+    return keys.map((key) => key === 'measurements'
+      ? changes[key].map(m => `第${m.seq}次：${m.rawDisplayValue || '原示值'} ${m.rawDisplayUnit || ''}，${m.measuredAt || '原时间'}`).join('；')
+      : `${FIELD_LABEL[key] || key}=${changes[key]}`).join('；');
   }
 
   function render(state, data) {

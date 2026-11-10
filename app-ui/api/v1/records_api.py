@@ -39,7 +39,7 @@ def _release(value) -> str | None:
 
 
 def _anomalies(item: dict) -> list[str]:
-    codes = []
+    codes = list(item.get("anomalies") or [])
     if item.get("needsReview"):
         codes.append("needs_review")
     if item.get("isCorrected"):
@@ -47,7 +47,7 @@ def _anomalies(item: dict) -> list[str]:
     confidence = item.get("confidence")
     if confidence is not None and float(confidence) < 0.5:
         codes.append("low_confidence")
-    return codes
+    return list(dict.fromkeys(codes))
 
 
 def list_records(request: Request) -> tuple[int, dict]:
@@ -200,7 +200,7 @@ def _slots(record: dict, measurements: list[dict]) -> list[dict]:
                 "upper_limit_g": serialize.decimal_string(
                     item.get("upperLimitG"), 4) or upper_text,
                 "item_result": _result(item.get("judgement")),
-                "needs_review": bool(item.get("needsReview")) or bool(anomalies),
+                "needs_review": bool(item.get("needsReview")),
                 "anomalies": anomalies,
             })
     return slots

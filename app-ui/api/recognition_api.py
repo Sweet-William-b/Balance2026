@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import job
 import picker
+from services import video_preview
 from db import DatabaseError
 
 from .request import Request
@@ -46,6 +47,7 @@ def pick(request: Request) -> tuple[int, dict]:
     except picker.VideoError as exc:
         return 400, {"error": "bad_video", "message": str(exc), "path": chosen}
 
+    info["preview_url"] = video_preview.register(request.actor, info["path"])
     return 200, info
 
 

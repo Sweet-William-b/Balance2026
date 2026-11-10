@@ -522,7 +522,7 @@ def confirmed_trend_rows(
     return db.query(
         "SELECT v.id AS verification_id, v.record_no, v.verified_on, "
         "v.status, v.overall_result, "
-        "m.repeat_index, m.normalized_g, m.judgement, "
+        "m.repeat_index, m.measured_at, m.normalized_g, m.judgement, "
         "w.lower_limit_g, w.upper_limit_g "
         "FROM verification v "
         "JOIN verification_measurement m ON m.verification_id = v.id "

@@ -233,18 +233,17 @@ def snapshot_for_balance(db: SQLiteDatabase, balance_id: str | None) -> dict:
 
 
 def template_for_record(db: SQLiteDatabase, record: dict) -> dict:
-    """记录生成时的模板快照；老记录回退到当前默认模板。"""
+    """记录生成时的模板快照；未留存模板的老记录使用固定内置结构。"""
     raw = record.get("template_snapshot")
     if raw:
         schema = _parse_schema(raw)
         schema["templateId"] = record.get("template_id")
         schema["templateVersion"] = record.get("template_version")
         return schema
-    row = ensure_default(db)
-    version = template_model.version_of(db, row["id"], int(row["current_version"]))
-    schema = _parse_schema(version["schema_json"] if version else None)
-    schema["templateId"] = row["id"]
-    schema["templateVersion"] = int(row["current_version"])
+    schema = default_schema()
+    schema["templateId"] = None
+    schema["templateVersion"] = None
+    schema["historyMissing"] = True
     return schema
 
 

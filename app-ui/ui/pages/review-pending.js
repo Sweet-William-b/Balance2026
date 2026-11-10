@@ -176,10 +176,12 @@
     state.panel.append(head);
     state.panel.append(Review.recordMeta(record));
 
-    const inspectorRemark = UI.el('div', 'review-remark');
-    inspectorRemark.append(UI.el('span', 'review-remark-label', '检验人员备注'));
-    inspectorRemark.append(UI.el('p', null, record.remark || '无'));
-    state.panel.append(inspectorRemark);
+    if (record.remark && record.remark !== '无') {
+      const inspectorRemark = UI.el('div', 'review-remark');
+      inspectorRemark.append(UI.el('span', 'review-remark-label', '检验人员备注'));
+      inspectorRemark.append(UI.el('p', null, record.remark));
+      state.panel.append(inspectorRemark);
+    }
 
     state.panel.append(Review.evidenceBar(record, measurements));
 
