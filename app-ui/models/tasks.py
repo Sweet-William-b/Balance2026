@@ -129,7 +129,7 @@ def complete_with_time(db: SQLiteDatabase, task_id: str, *,
     db.execute(
         "UPDATE recognition_task SET status = 'completed', stage = 'completed', "
         "progress_percent = 100, message = '处理完成', video_start_time = ?, "
-        "record_id = ?, finished_at = ?, updated_at = ? WHERE id = ?",
+        "record_id = ?, finished_at = COALESCE(finished_at, ?), updated_at = ? WHERE id = ?",
         (video_start_time, record_id, at, at, task_id))
 
 

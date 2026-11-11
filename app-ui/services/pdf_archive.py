@@ -1,6 +1,7 @@
 """浏览器保存后的正式 PDF 受控回传、版本绑定及完整性校验。"""
 import base64
 import hashlib
+import threading
 from pathlib import Path
 
 from db import new_id
@@ -9,6 +10,27 @@ from . import audit
 from .errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 
 MAX_PDF_BYTES = 20 * 1024 * 1024
+_pdf_lock = threading.Lock()
+
+
+def _validate_pages(content):
+    from pypdfium2 import PdfDocument, PdfiumError
+
+    # PDFium 的调用需要串行，归档请求可能由不同 HTTP 线程同时处理。
+    try:
+        with _pdf_lock, PdfDocument(content) as document:
+            if len(document) == 0:
+                raise ValidationError("PDF 没有可归档的页面")
+            for index in range(len(document)):
+                page = document[index]
+                try:
+                    width, height = page.get_size()
+                    if not (width > 0 and height > 0):
+                        raise ValidationError("PDF 含有无效页面")
+                finally:
+                    page.close()
+    except PdfiumError as exc:
+        raise ValidationError("PDF 无法打开或页面损坏，请重新保存后上传") from exc
 
 
 def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
@@ -29,6 +51,7 @@ def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
             raise ValidationError("PDF 文件编码不正确")
         if len(content) > MAX_PDF_BYTES or not content.startswith(b"%PDF-") or b"%%EOF" not in content[-2048:]:
             raise ValidationError("请上传完整 PDF 文件（最大 20 MB）")
+        _validate_pages(content)
         digest = hashlib.sha256(content).hexdigest()
         for item in evidence.pdfs(db, record_id):
             if item["version_no"] == version and item["sha256"] == digest:

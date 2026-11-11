@@ -374,7 +374,7 @@ function navigate(key, param = null) {
 
   // 识别过程中切走再回来时，视图可能被重新显示为初始状态。
   // 用最近一次进度立即重绘，并主动补一次轮询，避免进度停/回 0。
-  if (key === 'workbench.new' && STATE.taskId && STATE.phase === 'running') {
+  if (key === 'workbench.new' && STATE.taskId && STATE.running) {
     renderProgress(STATE.lastProgress || { ...EMPTY_PROGRESS, status: 'running' });
     if (STATE.pollTimer || STATE.taskId) pollOnce();
   }
@@ -650,6 +650,7 @@ function setPhase(phase) {
   const badges = {
     idle:    ['待导入', ''],
     ready:   ['已就绪', 'badge-blue'],
+    queued:  ['排队中', 'badge-amber'],
     running: ['识别中', 'badge-blue'],
     done:    ['已完成', 'badge-ok'],
     failed:  ['失败', 'badge-red'],
@@ -662,6 +663,7 @@ function setPhase(phase) {
   const infoBadges = {
     idle:    ['待识别', ''],
     ready:   ['待识别', ''],
+    queued:  ['排队中', 'badge-amber'],
     running: ['识别中', 'badge-blue'],
     done:    ['已识别', 'badge-ok'],
     failed:  ['未完成', 'badge-red'],
@@ -733,7 +735,7 @@ function updateVideoPreview(url) {
    ══════════════════════════════════════════════════════════════════════ */
 
 const STATUS_DOT = { idle: 'dot-idle', running: 'dot-running', done: 'dot-done', failed: 'dot-failed', stopped: 'dot-idle' };
-const STATUS_TEXT = { idle: '空闲', running: '正在识别', done: '已完成', failed: '失败', stopped: '已中止' };
+const STATUS_TEXT = { idle: '空闲', queued: '排队中，等待开始识别', running: '正在识别', done: '已完成', failed: '失败', stopped: '已中止' };
 
 function renderProgress(p) {
   STATE.lastProgress = p;
@@ -839,9 +841,6 @@ function renderIdentity(result) {
   el.srcOperator.textContent = SOURCE_LABEL[sources.operator_id] || '未识别';
   el.srcBalance.textContent = SOURCE_LABEL[sources.balance_id] || '未识别';
 
-  // 顶栏人员
-  el.userLabel.textContent = dash(operatorId);
-
   // 时间提示
   if (origin.status && origin.status !== 'complete') {
     el.fTime.title = `状态：${TIME_STATUS_LABEL[origin.status] || origin.status}`
@@ -939,7 +938,7 @@ function renderResult(result) {
       { text: m.standard == null ? '—' : m.standard.toFixed(1), cls: 'num' },
       { text: dash(m.display), cls: 'num strong' },
       { text: dash(m.unit), cls: '' },
-      { text: dash(m.measured), cls: 'num strong' },
+      { text: dash(m.measuredDisplay ?? m.measured), cls: 'num strong' },
       { text: m.deviationMg == null
           ? '—'
           : (m.deviationMg >= 0 ? '+' : '') + m.deviationMg.toFixed(4), cls: 'num' },
@@ -1201,10 +1200,11 @@ function adaptRecord(detail) {
     display: item.raw_value,
     unit: item.raw_unit,
     decimals: null,
+    measuredDisplay: item.normalized_value_g_display ?? item.normalized_value_g,
     measured: item.normalized_value_g === null
-      ? null : Number(item.normalized_value_g),
+      ? null : Number(item.normalized_value_g_display ?? item.normalized_value_g),
     deviationMg: (item.normalized_value_g !== null && item.nominal_value_g !== null)
-      ? (Number(item.normalized_value_g) - Number(item.nominal_value_g)) * 1000
+      ? (Number(item.normalized_value_g_display ?? item.normalized_value_g) - Number(item.nominal_value_g)) * 1000
       : null,
     status: item.raw_value === null ? 'unmatched' : 'matched',
     relation: item.measurement_time || '',
@@ -1251,8 +1251,7 @@ function adaptRecord(detail) {
     timeStatus: detail.time_status || 'missing',
     matched: measurements.filter((item) => item.status === 'matched').length,
     total: measurements.length,
-    seconds: STATE.taskStartedAt
-      ? (Date.now() - STATE.taskStartedAt) / 1000 : 0,
+    seconds: STATE.lastProgress?.elapsed ?? 0,
     warnings,
     measurements,
     groups: groupRows,
@@ -1336,11 +1335,11 @@ async function startRun() {
   renderIdentity(null);
   renderProgress({
     ...EMPTY_PROGRESS,
-    status: 'running',
+    status: 'queued',
     videoTotal: STATE.video.duration,
   });
   lockForRun();
-  setPhase('running');
+  setPhase('queued');
 
   try {
     const resp = await apiFetch('/api/v1/tasks/local', {
@@ -1425,14 +1424,19 @@ function applyTask(task) {
   const percent = task.progress_percent === null
     || task.progress_percent === undefined ? 0 : task.progress_percent;
   const duration = (STATE.video && STATE.video.duration) || 0;
+  const phase = { queued: 'queued', processing: 'running', completed: 'done', failed: 'failed' }[task.status];
+  const started = Date.parse(task.started_at);
+  const finished = Date.parse(task.finished_at);
+  const elapsed = phase !== 'queued' && Number.isFinite(started)
+    ? Math.max(0, ((Number.isFinite(finished) ? finished : Date.now()) - started) / 1000)
+    : 0;
+  setPhase(phase);
   renderProgress({
-    status: task.status === 'completed' ? 'done'
-      : task.status === 'failed' ? 'failed' : 'running',
+    status: phase,
     percent,
     videoSeconds: duration * percent / 100,
     videoTotal: duration,
-    elapsed: STATE.taskStartedAt
-      ? (Date.now() - STATE.taskStartedAt) / 1000 : 0,
+    elapsed,
     remaining: null,
     segments: 0,
     frames: 0,
@@ -1601,7 +1605,7 @@ async function restoreOnBoot() {
   STATE.taskStartedAt = saved.startedAt || Date.now();
   STATE.taskMessage = null;
   lockForRun();
-  setPhase('running');
+  setPhase('queued');
   appendLine(el.log, logRow(`[任务] 继续跟进 ${saved.id}`));
   startPolling();
 }

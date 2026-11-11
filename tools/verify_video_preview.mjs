@@ -76,7 +76,11 @@ try {
   checks.push('识别前播放、暂停、拖动');
   const originalSource=await evaluate('document.querySelector("#video-preview").getAttribute("src")');
   await click('开始识别');
-  await eventually(()=>evaluate('!!STATE.taskId && STATE.phase === "running"'),'任务创建');
+  await eventually(()=>evaluate('!!STATE.taskId && STATE.phase === "queued"'),'任务进入队列');
+  assert((await evaluate('document.querySelector("#status-text").textContent')).includes('等待开始识别'));
+  assert.equal(await evaluate('document.querySelector("#stat-elapsed").textContent'), '—');
+  assert.equal(await evaluate('document.querySelector("#user-label").textContent'), '李一');
+  checks.push('排队状态、识别计时和登录姓名正确');
   const taskId=await evaluate('STATE.taskId');
   const py=`import sys;sys.path.insert(0,${JSON.stringify(path.join(root,'app-ui'))});from db import connect;db=connect(${JSON.stringify(path.join(folder,'balance.db'))});db.execute("UPDATE recognition_task SET status='processing', stage='recognizing', progress_percent=30 WHERE id=?",(${JSON.stringify(taskId)},));db.close_all()`;
   execFileSync(path.join(root,'python/python.exe'),['-X','utf8','-c',py],{windowsHide:true});

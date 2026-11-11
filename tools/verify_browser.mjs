@@ -97,8 +97,9 @@ try {
   await login('reviewer');
   await evaluate(`location.hash='#/review/records/${fixture.confirmed}'`);
   await eventually(async () => (await text()).includes('正式 PDF 归档与历史版本'), '复核详情');
+  assert((await text()).includes('50.00005'));
   await navigate(`http://127.0.0.1:18870/print/records/${fixture.confirmed}`);
-  await eventually(async () => (await text()).includes('200.0000 g'), '打印页');
+  await eventually(async () => (await text()).includes('50.00005 g'), '打印页保留换算精度');
   const pdf = await send('Page.printToPDF', { printBackground: false, preferCSSPageSize: true, paperWidth: 8.2677, paperHeight: 11.6929 });
   const pdfPath = path.join(folder, 'formal-record.pdf'); writeFileSync(pdfPath, Buffer.from(pdf.data, 'base64')); checks.push('Chrome 实际保存正式 PDF');
   await shot('print-page');

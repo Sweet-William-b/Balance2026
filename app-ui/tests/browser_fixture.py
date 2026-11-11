@@ -21,7 +21,7 @@ case.rv = db.query_one("SELECT * FROM user_account WHERE login_name='reviewer'")
 case.balance = db.query_one("SELECT * FROM balance ORDER BY serial_no LIMIT 1")
 case.ws = db.query_one("SELECT * FROM weight_set ORDER BY set_no LIMIT 1")
 print_result = case.result()
-print_result["measurements"][3].update(display_value="50000.2000", display_unit="mg", measured_value=50.0002)
+print_result["measurements"][3].update(display_value="50000.05", display_unit="mg", measured_value=50.00005)
 confirmed = case.confirm(case.create(print_result))
 second = service.create_from_run(db, actor=case.op, result=case.result(), weight_set_id=case.ws["id"],
     video_start_time="2026-11-11T10:00:00+08:00")

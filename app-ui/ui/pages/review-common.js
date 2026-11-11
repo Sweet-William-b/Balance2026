@@ -203,7 +203,7 @@
           : `视频 ${fmtOffset(item.videoOffsetSec)}`));
         tr.append(UI.cell(`${item.rawDisplayValue} ${item.rawDisplayUnit}`,
           'num strong'));
-        tr.append(UI.cell(UI.fmtNumber(item.normalizedG, 4), 'num'));
+        tr.append(UI.cell(item.normalizedGText ?? item.normalizedG, 'num'));
         tr.append(UI.cell(
           `${UI.fmtNumber(item.lowerLimitG, 4)}–${UI.fmtNumber(item.upperLimitG, 4)}`,
           'num subtle'));

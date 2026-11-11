@@ -58,6 +58,10 @@ def test_word_timing():
     events=parse_events(segments)
     assert [e['timestamp'] for e in events]==[45,90]
     assert all(e['timestamp_source']=='asr_word_start' for e in events)
+    homophone = parse_events([dict(start=100, end=102, text='五十课第一次称量')])
+    assert len(homophone) == 1
+    assert homophone[0]['standard_value_g'] == 50
+    assert homophone[0]['raw_text'] == '五十课第一次称量'
 
 
 def test_locator_identity():

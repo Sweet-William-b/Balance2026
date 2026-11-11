@@ -174,6 +174,7 @@ def _slots(record: dict, measurements: list[dict]) -> list[dict]:
                     "raw_value": None,
                     "raw_unit": None,
                     "normalized_value_g": None,
+                    "normalized_value_g_display": None,
                     "measurement_time": None,
                     "measurement_video_offset_s": None,
                     "lower_limit_g": lower_text,
@@ -192,6 +193,7 @@ def _slots(record: dict, measurements: list[dict]) -> list[dict]:
                 "raw_unit": item.get("rawDisplayUnit"),
                 "normalized_value_g": serialize.decimal_string(
                     item.get("normalizedG"), 4),
+                "normalized_value_g_display": verification_service.format_measured_g(item.get("normalizedG")),
                 "measurement_time": item.get("measuredAt"),
                 "measurement_video_offset_s": serialize.decimal_string(
                     item.get("videoOffsetSec"), 3),

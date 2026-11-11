@@ -305,7 +305,8 @@ def render_single_day_html(payload: dict) -> str:
                     unit = col["units"][repeat]
                     normalized = col["normalized"][repeat]
                     judgement = col["judgements"][repeat]
-                    shown += f' {_text(unit)}　（{_num(normalized)} g，{_text(judgement)}）'
+                    measured = verification_service.format_measured_g(normalized)
+                    shown += f' {_text(unit)}　（{_text(measured)} g，{_text(judgement)}）'
                 rows.append(row(f"测量示值(I{i}-{repeat + 1})", shown,
                                 measurement_heights[height_index]))
                 height_index += 1
@@ -437,8 +438,8 @@ def render_weekly_html(payload: dict) -> str:
         g = group(index, group_index)
         items = g.get("items") or []
         if item_index >= len(items):
-            return ""
-        return items[item_index].get(field) or ""
+            return None
+        return items[item_index].get(field)
 
     def label_row(row_index, label, values, *, label_cls="label"):
         height = heights[row_index - 1]
@@ -472,7 +473,8 @@ def render_weekly_html(payload: dict) -> str:
                 f"测量示值(I{letter}-{repeat + 1})",
                 [(_text(item(i, group_index, repeat, "rawDisplayValue")) +
                   ' ' + _text(item(i, group_index, repeat, "rawDisplayUnit")) +
-                  ' (' + _num(item(i, group_index, repeat, "normalizedG")) +
+                  ' (' + _text(verification_service.format_measured_g(
+                      item(i, group_index, repeat, "normalizedG"))) +
                   ' g, ' + _text(item(i, group_index, repeat, "judgementLabel")) + ')')
                  if item(i, group_index, repeat, "rawDisplayValue") is not None
                  else "" for i in range(5)]))

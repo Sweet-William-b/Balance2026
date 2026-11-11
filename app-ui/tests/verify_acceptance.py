@@ -4,7 +4,9 @@ import json
 import sys
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
@@ -129,11 +131,32 @@ class AcceptanceTests(unittest.TestCase):
         service.submit_record(self.db, actor=self.op, record_id=rid)
         service.confirm_record(self.db, actor=self.rv, record_id=rid)
 
+    def test_inclusive_limits_after_database_read_and_review(self):
+        result = self.result()
+        for index, reading in {0: "199.9000", 1: "200.1000", 3: "49.9750", 4: "50.0250"}.items():
+            result["measurements"][index].update(display_value=reading, measured_value=float(reading))
+        rid = self.create(result)["record"]["id"]
+        self.db.close_all()
+        self.db = connect(Path(self.tmp.name) / "balance.db")
+        self.conditions(rid)
+        submitted = service.submit_record(self.db, actor=self.op, record_id=rid)
+        fixed = review.edit_measurements(self.db, actor=self.op, record_id=rid,
+            expected_version=submitted["record"]["versionNo"],
+            edits=[{"seq": index + 1} for index in (0, 1, 3, 4)], reason="逐项核对边界值")
+        self.assertTrue(all(m["judgement"] == "pass" for m in fixed["measurements"]))
+        service.submit_record(self.db, actor=self.op, record_id=rid)
+        service.confirm_record(self.db, actor=self.rv, record_id=rid)
+        self.assertEqual(service.judge("199.899999", 199.9, 200.1), "fail")
+        self.assertEqual(service.judge("200.100001", 199.9, 200.1), "fail")
+
     def test_print_immutable_and_complete(self):
-        result = self.result(); result["measurements"][3].update(display_value="50000.2000", display_unit="mg", measured_value=50.0002)
+        result = self.result(); result["measurements"][3].update(display_value="50000.05", display_unit="mg", measured_value=50.00005)
         data = self.confirm(self.create(result)); rid = data["record"]["id"]
         first = record_print.render_single_day_html(record_print.build_print_payload(self.db, actor=self.rv, record_id=rid))
-        self.assertIn("50000.2000 mg", first); self.assertIn("50.0002 g", first)
+        self.assertEqual(data["measurements"][3]["normalizedGText"], "50.00005")
+        self.assertIn("50000.05 mg", first); self.assertIn("50.00005 g", first)
+        weekly = record_print.render_weekly_html(record_print.build_weekly_print_payload(self.db, actor=self.rv, record_id=rid))
+        self.assertIn("50.00005 g", weekly)
         self.assertIn("10:00:40", first); self.assertIn("合格", first)
         self.db.execute("UPDATE balance SET device_serial='CHANGED', internal_calibration_method='manual' WHERE id=?", (self.balance["id"],))
         self.db.execute("UPDATE user_account SET display_name='CHANGED' WHERE id=?", (self.op["id"],))
@@ -150,8 +173,18 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("200.0000 g", record_print.render_for_record(self.db, actor=self.rv, record_id=rid))
 
     def test_pdf_archive_backup_restore_and_failure(self):
+        from pypdfium2 import PdfDocument
+
         data = self.confirm(self.create()); rid = data["record"]["id"]; version = data["record"]["versionNo"]
-        raw = b"%PDF-1.4\nsynthetic archive transport fixture\n%%EOF\n"
+        broken = base64.b64encode(b"%PDF-1.4\nsynthetic archive transport fixture\n%%EOF\n").decode()
+        with self.assertRaises(ValidationError):
+            pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=broken)
+        self.assertEqual(evidence.pdfs(self.db, rid), [])
+        buffer = BytesIO()
+        with PdfDocument.new() as document:
+            document.new_page(595, 842).close()
+            document.save(buffer)
+        raw = buffer.getvalue()
         encoded = base64.b64encode(raw).decode()
         item = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
         same = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
@@ -209,6 +242,55 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(len(fixed["measurements"]), 9)
         self.conditions(rid)
         service.submit_record(self.db, actor=self.op, record_id=rid)
+
+    def test_finalize_one_group_task_and_fill_missing_slots(self):
+        from api.request import Request
+        from api.v1.tasks_api import finalize
+        from db import new_id, now_iso
+        from models import tasks as task_model
+
+        self.db.execute("UPDATE balance SET default_weight_set_id=? WHERE id=?",
+                        (self.ws["id"], self.balance["id"]))
+        task_id = new_id()
+        task_model.insert(self.db, task_id=task_id, client_request_id=new_id(), user_id=self.op["id"],
+            source="web", balance_id=self.balance["id"], weight_set_id=self.ws["id"],
+            department="化学室", video_file_id=None, video_start_time="", created_at=now_iso())
+        task_model.mark_awaiting_time(self.db, task_id)
+        runs = Path(self.tmp.name) / "runs"
+        task_folder = runs / f"task_{task_id}"
+        task_folder.mkdir(parents=True)
+        result = self.result()
+        result["measurements"] = result["measurements"][3:6]
+        candidates = [{"candidate_id": f"candidate-{i}", "display_value": str(nominal),
+                       "display_unit": "g", "display_reading_timestamp": i * 10}
+                      for i, nominal in enumerate([200]*3+[50]*3+[10]*3, 1)]
+        result["visual_candidates"] = candidates
+        (task_folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        request = Request(db=self.db, method="POST", path=f"/api/v1/tasks/{task_id}/start-time", actor=self.op,
+            body={"video_start_time": "2026-11-10T10:00:00+08:00", "_params": {"id": task_id}})
+        with patch("services.tasks.RUNS_DIR", runs):
+            with patch.object(task_model, "complete_with_time", side_effect=RuntimeError("模拟任务关联失败")):
+                with self.assertRaises(RuntimeError):
+                    finalize(request)
+            self.assertEqual(self.db.scalar("SELECT COUNT(*) FROM verification"), 0)
+            status, data = finalize(request)
+            with self.assertRaises(ConflictError):
+                finalize(request)
+        rid = data["record"]["id"]
+        self.assertEqual(status, 200)
+        self.assertEqual(task_model.find(self.db, task_id)["record_id"], rid)
+        self.assertEqual([m["seq"] for m in data["measurements"]], [4, 5, 6])
+        self.assertEqual(data["record"]["visualCandidates"], candidates)
+        self.assertIsNone(data["record"]["overallResult"])
+        self.conditions(rid)
+        with self.assertRaises(ConflictError):
+            service.submit_record(self.db, actor=self.op, record_id=rid)
+        review.edit_measurements(self.db, actor=self.op, record_id=rid, expected_version=1,
+            edits=[{"seq": i, "candidateId": c["candidate_id"], "rawDisplayValue": c["display_value"],
+                    "rawDisplayUnit": "g", "videoOffsetSec": i * 10}
+                   for i, c in enumerate(candidates, 1) if i not in (4, 5, 6)], reason="对照录像补齐缺测项")
+        service.submit_record(self.db, actor=self.op, record_id=rid)
+        service.confirm_record(self.db, actor=self.rv, record_id=rid)
 
     def test_role_baseline(self):
         self.assertTrue(security.has_permission("reviewer", "balance.manage"))

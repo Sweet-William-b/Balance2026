@@ -112,7 +112,12 @@ def judge(value, lower, upper) -> str:
     if value is None:
         return "undetermined"
     measured = _decimal(value, "实测值")
-    return "pass" if lower <= measured <= upper else "fail"
+    return "pass" if _decimal(lower, "下限") <= measured <= _decimal(upper, "上限") else "fail"
+
+
+def format_measured_g(value) -> str | None:
+    """展示库中实际保存的克数，避免定点格式化再次舍入。"""
+    return format(_decimal(value, "实测值"), "f") if value is not None else None
 
 
 def _overall(judgements: list[str]) -> str:
@@ -166,6 +171,27 @@ def _choose_range(ranges: list[dict], largest_nominal: Decimal) -> dict:
     if eligible:
         return eligible[0]
     raise ValidationError("砝码超过天平最大量程，不能生成合格记录；请核对天平及砝码组合")
+
+
+def _partial_draft_weights(db, balance_id, ranges, weight_set_id, nominals, observed):
+    """只从适用量程的已配置砝码中补全待测槽位。"""
+    available = {_decimal(n, "标准值") for n in nominals}
+    legacy = balance_model.used_weights_of(db, balance_id)
+    matches = {}
+    for range_row in ranges:
+        if range_row.get("weight_set_id") not in (None, weight_set_id):
+            continue
+        configured = balance_model.range_used_weights_of(db, range_row["id"]) or legacy
+        weights = {_decimal(w["nominal_g"], "标准值") for w in configured} if configured else available
+        if len(weights) != GROUPS_REQUIRED or not observed <= weights <= available:
+            continue
+        if max(weights) <= _decimal(range_row["max_value_g"], "量程"):
+            matches.setdefault(tuple(sorted(weights, reverse=True)), range_row)
+    if not matches:
+        raise ValidationError("部分识别结果无法匹配天平台账的三组砝码，请核对量程和套装配置")
+    if len(matches) > 1:
+        raise ValidationError("部分识别结果匹配多套量程砝码，无法确定本次组合")
+    return next(iter(matches.items()))
 
 
 def _measurement_row(item: dict, *, seq: int, group_index: int,
@@ -360,17 +386,17 @@ def create_from_run(
             used_keys.add(key)
             used.append(row["nominal"])
 
-    if not rows and allow_incomplete and result.get("visual_candidates"):
-        configured = balance_model.used_weights_of(db, balance["id"])
-        if not configured:
-            for candidate_range in balance_model.ranges_of(db, balance["id"]):
-                configured = balance_model.range_used_weights_of(db, candidate_range["id"])
-                if configured:
-                    break
-        available = [w["nominal_g"] for w in configured] or nominals
-        if len(available) == GROUPS_REQUIRED:
-            used = [_decimal(n, "标准砝码") for n in available]
-            used_keys = {_nominal_key(n) for n in used}
+    ranges = balance_model.ranges_of(db, balance["id"])
+    selected_range = None
+    if allow_incomplete and len(used) < GROUPS_REQUIRED and (rows or result.get("visual_candidates")):
+        configured_weights, selected_range = _partial_draft_weights(
+            db, balance["id"], ranges, weight_set["id"], nominals, set(used))
+        used = list(configured_weights)
+        used_keys = {_nominal_key(n) for n in used}
+        positions = {nominal: index for index, nominal in enumerate(used, 1)}
+        for row in rows:
+            row["group_index"] = positions[row["nominal"]]
+            row["seq"] = (row["group_index"] - 1) * REPEATS_REQUIRED + row["repeat_index"]
     if not rows and not used:
         raise ValidationError(
             "视频里没有识别到任何标准砝码示值，无法生成九次记录")
@@ -396,14 +422,8 @@ def create_from_run(
             raise ValidationError(
                 f"每组砝码必须连续测量 {REPEATS_REQUIRED} 次")
 
-    ranges = balance_model.ranges_of(db, balance["id"])
-    if rows:
-        largest = max(row["nominal"] for row in rows)
-    elif used:
-        largest = max(used)
-    else:
-        raise ValidationError("没有可用的砝码标称值，无法计算限值")
-    selected_range = _choose_range(ranges, largest)
+    if selected_range is None:
+        selected_range = _choose_range(ranges, max(used))
     configured = balance_model.range_used_weights_of(db, selected_range["id"])
     configured = configured or balance_model.used_weights_of(db, balance["id"])
     if configured and {_nominal_key(w["nominal_g"]) for w in configured} != used_keys:
@@ -530,7 +550,7 @@ def create_from_run(
             captured_at=now_iso(),
         )
         if allow_incomplete:
-            # 任务流程：只冻结本次实际使用的三组（套装里可能还有别的砝码）
+            # 包括待补录组，只冻结本次配置的三组（套装可能还有其他砝码）。
             for nominal in used:
                 lower, upper = limits_for(nominal, tolerance_pct)
                 vmodel.insert_snapshot_weight(
@@ -1249,6 +1269,7 @@ def _measurement_dict(row: dict) -> dict:
         "rawDisplayUnit": row["raw_display_unit"],
         "decimalPlaces": row["decimal_places"],
         "normalizedG": row["normalized_g"],
+        "normalizedGText": format_measured_g(row["normalized_g"]),
         "lowerLimitG": row["lower_limit_g"],
         "upperLimitG": row["upper_limit_g"],
         "judgement": row["judgement"],

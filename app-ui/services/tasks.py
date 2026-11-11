@@ -405,6 +405,8 @@ def task_payload(task: dict | None, *, stream: list[dict] | None = None) -> dict
         "expected_employee_no": task.get("expected_employee_no"),
         "operator_identity_status": task.get("operator_identity_status"),
         "created_at": task["created_at"],
+        "started_at": task.get("started_at"),
+        "finished_at": task.get("finished_at"),
         "updated_at": task["updated_at"],
     }
     if stream is not None:
@@ -429,48 +431,47 @@ def get_task(db: SQLiteDatabase, *, actor: dict, task_id: str) -> dict:
 def finalize_task(db: SQLiteDatabase, *, actor: dict, task_id: str,
                   video_start_time: str) -> dict:
     """识别已完成但缺少拍摄时间时，补时间并生成记录。"""
-    task = tmodel.find(db, task_id or "")
-    if task is None or task.get("user_id") != (actor or {}).get("id"):
-        raise NotFoundError("任务不存在")
-    if task["status"] != "completed" or task.get("record_id"):
-        raise ConflictError("任务已经生成记录")
-    if task.get("video_start_time"):
-        raise ConflictError("任务已经有拍摄时间")
-    normalized, _ = _check_start_time(video_start_time)
-    result_path = RUNS_DIR / f"task_{task_id}" / "result.json"
-    if not result_path.is_file():
-        raise ConflictError("识别结果文件不存在，无法补生成记录")
-    try:
-        result_raw = json.loads(result_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ConflictError(f"识别结果文件读取失败：{exc}") from exc
+    with db.transaction():
+        task = tmodel.find(db, task_id or "")
+        if task is None or task.get("user_id") != (actor or {}).get("id"):
+            raise NotFoundError("任务不存在")
+        if task["status"] != "completed" or task.get("record_id"):
+            raise ConflictError("任务已经生成记录")
+        if task.get("video_start_time"):
+            raise ConflictError("任务已经有拍摄时间")
+        normalized, _ = _check_start_time(video_start_time)
+        result_path = RUNS_DIR / f"task_{task_id}" / "result.json"
+        if not result_path.is_file():
+            raise ConflictError("识别结果文件不存在，无法补生成记录")
+        try:
+            result_raw = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ConflictError(f"识别结果文件读取失败：{exc}") from exc
 
-    auto_identify = task["source"] == "web"
-    record = verification_service.create_from_run(
-        db,
-        actor=actor,
-        result=result_raw,
-        balance_id=None if auto_identify else task["balance_id"],
-        weight_set_id=None if auto_identify else task["weight_set_id"],
-        department=None if auto_identify else task["department"],
-        video_start_time=normalized,
-        video_file_id=task["video_file_id"],
-        allow_incomplete=True,
-        task_id=task_id,
-        source=task["source"],
-    )
-    try:
+        auto_identify = task["source"] == "web"
+        record = verification_service.create_from_run(
+            db,
+            actor=actor,
+            result=result_raw,
+            balance_id=None if auto_identify else task["balance_id"],
+            weight_set_id=None if auto_identify else task["weight_set_id"],
+            department=None if auto_identify else task["department"],
+            video_start_time=normalized,
+            video_file_id=task["video_file_id"],
+            allow_incomplete=True,
+            task_id=task_id,
+            source=task["source"],
+        )
+        header = record["record"]
         tmodel.update_identity(
             db, task_id,
-            balance_id=record["balance"]["id"],
-            weight_set_id=record["weightSet"]["id"],
-            operator_identity_status=record.get("operatorIdentityStatus"))
-    except Exception:                           # noqa: BLE001
-        pass
-    tmodel.complete_with_time(
-        db, task_id, video_start_time=normalized,
-        record_id=record["record"]["id"])
-    return record
+            balance_id=header["balance"]["id"],
+            weight_set_id=header["weightSet"]["id"],
+            operator_identity_status=header.get("operatorIdentityStatus"))
+        tmodel.complete_with_time(
+            db, task_id, video_start_time=normalized,
+            record_id=header["id"])
+        return record
 
 
 def list_tasks(
@@ -660,11 +661,12 @@ def _process(db: SQLiteDatabase, task: dict) -> None:
         return
 
     try:
+        header = record["record"]
         tmodel.update_identity(
             db, task_id,
-            balance_id=record["balance"]["id"],
-            weight_set_id=record["weightSet"]["id"],
-            operator_identity_status=record.get("operatorIdentityStatus"))
+            balance_id=header["balance"]["id"],
+            weight_set_id=header["weightSet"]["id"],
+            operator_identity_status=header.get("operatorIdentityStatus"))
     except Exception:                           # noqa: BLE001
         pass                                    # 台账回写失败不影响已完成记录
 
