@@ -31,6 +31,17 @@ String label(dynamic value) =>
       'admin': '管理员',
       'administrator': '管理员',
       'viewer': '只读用户',
+      'clean': '清洁',
+      'dirty': '不清洁',
+      'level': '水平',
+      'unlevel': '不水平',
+      'missing': '缺少读数',
+      'needs_review': '待核对',
+      'corrected': '已人工修正',
+      'low_confidence': '识别置信度低',
+      'ok': '正常',
+      'abnormal': '异常',
+      'na': '不适用',
     }[value] ??
     display(value);
 String problem(Object error) =>
@@ -276,7 +287,7 @@ class _ConfigState extends State<ConfigScreen> {
         ),
         gap(),
         const Text(
-          '真机示例：http://192.168.1.100:8000\n安卓模拟器访问本机：http://10.0.2.2:8000\n电脑需启动后端并允许局域网访问该端口。',
+          '真机示例：http://192.168.1.100:8770\n安卓模拟器：http://10.0.2.2:8770\n手机与电脑连接同一 Wi-Fi。',
         ),
         gap(),
         if (message != null) ...[note(message!, error: failed), gap()],
@@ -622,6 +633,7 @@ class _RemoteListState extends State<RemoteList> {
               title: Text(
                 display(
                   item['balance_name'] ??
+                      item['balance_serial'] ??
                       item['filename'] ??
                       item['id'] ??
                       item['task_id'],
@@ -768,7 +780,10 @@ class _TaskState extends State<TaskScreen> with WidgetsBindingObserver {
             gap(),
             if (progress is num) Text('处理进度 $progress%'),
             gap(),
-            Text(display(t['message'])),
+            if (t['message'] != null) Text(display(t['message'])),
+            if (t['needs_start_time'] == true) note('请在网页补充拍摄时间，完成后可查看记录。'),
+            if (t['status'] == 'completed' && t['record_id'] != null)
+              note('识别已完成，请在网页核对并提交复核。'),
             gap(),
             if (t['error'] != null)
               note(
@@ -872,7 +887,11 @@ class _RecordState extends State<RecordScreen> {
             if (r != null) ...[
               gap(),
               Text(
-                display(r['balance_name'] ?? r['balance_id']),
+                display(
+                  (r['balance'] as Map?)?['name'] ??
+                      r['balance_name'] ??
+                      r['balance_id'],
+                ),
                 style: const TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.bold,
@@ -886,25 +905,39 @@ class _RecordState extends State<RecordScreen> {
                     label(r['record_status']),
                     value: r['record_status'],
                   ),
-                  Chip(label: Text('版本 ${display(r['version'])}')),
+                  Chip(
+                    label: Text(
+                      '版本 ${display(r['version_no'] ?? r['version'])}',
+                    ),
+                  ),
                 ],
               ),
-              row('记录编号', r['id'] ?? r['record_id']),
-              row('校验时间', localDateTime(r['video_start_time'])),
+              row('记录编号', r['record_no'] ?? r['id'] ?? r['record_id']),
+              row('校验日期', r['verified_on']),
+              row(
+                '拍摄开始',
+                localDateTime(r['video_started_at'] ?? r['video_start_time']),
+              ),
               row('部门', r['department']),
-              row('砝码套装', r['weight_set_name'] ?? r['weight_set_id']),
+              row('校验人员', (r['operator'] as Map?)?['name']),
+              row(
+                '砝码套装',
+                (r['weight_set'] as Map?)?['name'] ??
+                    r['weight_set_name'] ??
+                    r['weight_set_id'],
+              ),
               gap(),
               note(
-                '九次汇总：${label(r['overall_result'])}\n当日放行：${label(r['daily_release_status'])}',
+                '九次汇总：${r['overall_result'] == null ? '待判定' : label(r['overall_result'])}\n当日放行：${r['daily_release_status'] == null ? '待判定' : label(r['daily_release_status'])}',
               ),
               gap(),
               for (final field in {
-                'cleaning': '清洁',
-                'level': '水平',
-                'internal_calibration': '内校',
-                'external_calibration': '外校',
+                'cleaning_status': '清洁',
+                'level_status': '水平',
+                'internal_calibration_result': '内校',
+                'external_calibration_result': '外校',
               }.entries)
-                row(field.value, r[field.key]),
+                row(field.value, label(r[field.key])),
               gap(),
               const Text(
                 '测量明细',
@@ -920,7 +953,13 @@ class _RecordState extends State<RecordScreen> {
                 note('暂无测量明细，请等待电脑处理或在网页核对。'),
               gap(),
               row('备注', r['remark']),
-              row('更新时间', r['updated_at']),
+              if (r['abnormal_note'] != null) row('异常说明', r['abnormal_note']),
+              if (r['reviewer'] != null)
+                row('复核人员', (r['reviewer'] as Map)['name']),
+              if (r['reviewed_at'] != null)
+                row('复核时间', localDateTime(r['reviewed_at'])),
+              if (r['review_comment'] != null) row('复核意见', r['review_comment']),
+              row('更新时间', localDateTime(r['last_updated'] ?? r['updated_at'])),
               gap(),
               const Text('结果与记录状态以电脑服务为准。需要修正或复核时，请使用网页端。'),
             ],
@@ -997,7 +1036,11 @@ class _RecordState extends State<RecordScreen> {
           ),
           gap(8),
           StatusTag(
-            m['needs_review'] == true ? '待人工核对' : label(m['item_result']),
+            m['needs_review'] == true
+                ? '待人工核对'
+                : m['item_result'] == null
+                ? '待判定'
+                : label(m['item_result']),
             value: m['needs_review'] == true
                 ? 'pending_review'
                 : m['item_result'],
@@ -1006,23 +1049,21 @@ class _RecordState extends State<RecordScreen> {
             '规范化值',
             m['normalized_value_g'] == null
                 ? null
-                : '${m['normalized_value_g']} g',
+                : '${m['normalized_value_g_display'] ?? m['normalized_value_g']} g',
           ),
           row(
             '限值范围',
             '${display(m['lower_limit_g'])} ～ ${display(m['upper_limit_g'])} g',
           ),
-          row('逐次判定', label(m['item_result'])),
-          row('测量时间', m['measurement_time']),
+          row('测量时间', localDateTime(m['measurement_time'])),
           row(
             '视频证据位置',
             m['measurement_video_offset_s'] == null
                 ? null
                 : '${m['measurement_video_offset_s']} 秒',
           ),
-          if (m['needs_review'] == true) note('本次读数需要在网页核对', error: true),
           if ((m['anomalies'] as List? ?? []).isNotEmpty)
-            row('异常标记', (m['anomalies'] as List).join('、')),
+            row('异常标记', (m['anomalies'] as List).map(label).join('、')),
         ],
       ),
     ),

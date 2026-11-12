@@ -1,6 +1,46 @@
 # 手机 App 测试记录
 
-日期：2026-10-24。版本：1.0.0，Android 开发测试版本。
+## 1.1.0 真实后端接入验证
+
+日期为 2026-11-12，版本为 1.1.0+6。后端对应 `web` 分支 `968dab78cd07e18cfb088831b3f53d1cb469bb69`。以下检查使用独立测试数据库，未使用现用业务数据。后文保留的 1.0.x 结果属于旧版模拟服务验证。
+
+| 检查 | 本次结果 |
+|---|---|
+| 静态检查 | `flutter analyze --no-pub` 通过，无问题 |
+| 基础、布局及真实 HTTP 测试 | `flutter test --no-pub --dart-define=WEB_TEST_URL=http://127.0.0.1:8770`，6 项通过 |
+| 记录详情映射 | 验证嵌套天平及套装、记录号、版本、使用前条件，后端格式化精度优先显示；窄屏布局无异常 |
+| 实际文件上传 | 真实后端以 ffprobe 验证视频，multipart 上传成功、返回任务；落盘文件与样例源文件 SHA256 一致 |
+| 幂等与权限 | 重试复用任务编号，内容冲突返回 409；未登录返回 401，复核账号上传返回 403，退出后凭证失效 |
+| 网页与手机共用数据 | 使用网页 Cookie 查询到手机上传任务；同一记录的记录号、版本与状态一致 |
+| 模拟器完整流程 | Android API 35 x86_64、Asia/Shanghai 时区，真实后端登录、正常记录列表入口、九次明细、视频选择、读取实际时长、目录、秒级时间、上传、排队进度及退出全部通过。日志为 `tools/web-emulator-test.log` |
+| 普通安装包 | `balance-mobile-1.1.0-test.apk` 构建、安装及正常登录页启动成功，versionCode 6、最低 API 24，包含 ARM32、ARM64、x86_64，核验 Flutter 运行资源完整 |
+
+### 复现模拟器检查
+
+隔离后端以 `BALANCE_TASK_WORKER=0` 启动，测试库使用 `python -m db.seed_demo --with-records`。样例视频由独立的本机文件服务提供。手机文件选择器使用测试替身，后端、HTTP 登录、Android 视频元数据读取、表单、上传及安全存储使用实际实现。
+
+```powershell
+python -m http.server 8803 --bind 127.0.0.1 --directory tools/fixtures
+# 在另一个终端中运行
+adb shell cmd alarm set-timezone Asia/Shanghai
+flutter build apk --debug --target integration_test/web_app_test.dart --target-platform android-x64 --no-pub
+Copy-Item build/app/outputs/flutter-apk/app-debug.apk build/web-integration-test.apk
+flutter drive --driver test_driver/integration_test.dart --target integration_test/web_app_test.dart --use-application-binary build/web-integration-test.apk -d emulator-5554 --no-pub
+```
+
+测试包会自动运行测试。日常试用安装 `deliverables/balance-mobile-1.1.0-test.apk`，该包使用正常 `lib/main.dart` 入口。
+
+### 验证边界与本机环境
+
+测试上传使用 3 秒合成 MP4，记录详情来自后端种子数据。本次未运行真实识别工作线程，测试所用 Python 环境缺少 Paddle、PaddleOCR 和 faster-whisper。完整真实天平录像的 CPU 识别、实体手机摄像头与系统选择器、实际局域网中断恢复仍需在团队目标环境联合验收。
+
+本次恢复本机缺失的 Flutter 引擎缓存，隔离旧的 Gradle/Flutter 构建缓存并重新生成运行资源。C 盘空间不足时，将本项目 `build` 迁至 `D:\Cache\Balance2026-mobile-build-20261112`，原 `mobile_app/build` 保留目录联接。相关旧缓存也保留在 D 盘的本次任务专用缓存目录中。
+
+安装包 SHA256 为 `56dea73ce06803ca4a84395874b6386a7f74cc64be785605d71a36c95637801c`。使用开发签名，正式分发由团队配置正式签名。
+
+## 历史验证
+
+以下为 2026-10-24 的 1.0.x Android 开发测试记录。
 
 ## 1.0.3 工作人员界面调整验证
 

@@ -93,8 +93,12 @@ void main() {
       await tester.enterText(find.byType(TextField), '模拟器集成测试');
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('填写视频开始时间'));
-      await tester.tap(find.text('填写视频开始时间'));
+      final timeButton = find.widgetWithIcon(
+        OutlinedButton,
+        Icons.calendar_today_outlined,
+      );
+      await tester.ensureVisible(timeButton);
+      await tester.tap(timeButton);
       await tester.pumpAndSettle();
       await tester.tap(find.text('确定'));
       await tester.pumpAndSettle();

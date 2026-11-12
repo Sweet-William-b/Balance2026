@@ -37,7 +37,7 @@ String normalizeServer(String value) {
       uri.hasQuery ||
       uri.hasFragment ||
       (uri.path.isNotEmpty && uri.path != '/')) {
-    throw const ApiError('请输入电脑服务地址，如 http://192.168.1.100:8000，不包含 /api/v1');
+    throw const ApiError('请输入电脑服务地址，如 http://192.168.1.100:8770，不包含 /api/v1');
   }
   return value.trim().replaceFirst(RegExp(r'/+$'), '');
 }
@@ -120,6 +120,9 @@ class Api {
           cancelToken: cancelToken,
           onSendProgress: onProgress,
           options: Options(
+            // The local server can reject permissions before reading the body.
+            // Do not reuse a connection with an unread multipart request.
+            persistentConnection: false,
             sendTimeout: const Duration(minutes: 30),
             receiveTimeout: const Duration(seconds: 60),
           ),

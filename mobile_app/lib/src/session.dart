@@ -7,7 +7,7 @@ class Session extends ChangeNotifier {
   final FlutterSecureStorage _vault = const FlutterSecureStorage();
   String server = const String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://10.0.2.2:8000',
+    defaultValue: 'http://10.0.2.2:8770',
   );
   String? token;
   String? expiresAt;

@@ -80,13 +80,21 @@ class PreviewApi extends Api {
       };
     }
     return {
-      'id': 'UI-PREVIEW',
-      'balance_name': 'F001 电子天平（排版样例）',
+      'record_id': 'UI-PREVIEW',
+      'record_no': 'R-20261112-001',
+      'balance': {'id': 'b1', 'name': 'F001 电子天平（排版样例）'},
       'record_status': 'draft',
-      'version': 1,
+      'version_no': 2,
       'department': '实验室',
-      'video_start_time': '2026-10-24 09:30',
-      'weight_set_name': '20 / 50 / 100 g',
+      'verified_on': '2026-11-12',
+      'video_started_at': '2026-11-12T09:30:05+08:00',
+      'weight_set': {'id': 'w1', 'name': 'FM-05'},
+      'operator': {'id': 'preview', 'name': '李一'},
+      'last_updated': '2026-11-12T09:40:06+08:00',
+      'cleaning_status': 'ok',
+      'level_status': 'abnormal',
+      'internal_calibration_result': 'pass',
+      'external_calibration_result': 'na',
       'overall_result': 'pass',
       'measurements': [
         for (var i = 0; i < 9; i++)
@@ -96,6 +104,7 @@ class PreviewApi extends Api {
             'raw_value': ['20.0000', '50.0000', '100.0000'][i ~/ 3],
             'raw_unit': 'g',
             'normalized_value_g': ['20.0000', '50.0000', '100.0000'][i ~/ 3],
+            'normalized_value_g_display': i == 0 ? '20.00000' : null,
             'lower_limit_g': ['19.9900', '49.9750', '99.9500'][i ~/ 3],
             'upper_limit_g': ['20.0100', '50.0250', '100.0500'][i ~/ 3],
             'item_result': 'pass',
@@ -205,6 +214,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('版本 2'), findsOneWidget);
+    expect(find.text('记录编号：R-20261112-001'), findsOneWidget);
+    expect(find.text('砝码套装：FM-05'), findsOneWidget);
+    expect(find.text('清洁：正常'), findsOneWidget);
+    expect(find.text('水平：异常'), findsOneWidget);
+    expect(find.text('内校：合格'), findsOneWidget);
+    expect(find.text('外校：不适用'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.textContaining('砝码 L1 ='),
       240,
@@ -213,6 +229,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('砝码 L1 = 20 g · 3 次'), findsOneWidget);
     expect(find.text('20.0000 g'), findsWidgets);
+    expect(find.text('规范化值：20.00000 g'), findsOneWidget);
     expect(find.text('修正'), findsNothing);
     expect(find.text('确认通过并锁定'), findsNothing);
     await capture('srs-measurements');

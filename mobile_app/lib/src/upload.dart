@@ -143,7 +143,7 @@ class _UploadState extends State<UploadScreen> {
     );
   }
 
-  Future<void> accept(XFile file, {DateTime? videoStart}) async {
+  Future<void> accept(XFile file) async {
     final dir = await getApplicationSupportDirectory();
     final extension = file.name.contains('.')
         ? file.name.split('.').last.toLowerCase()
@@ -156,10 +156,19 @@ class _UploadState extends State<UploadScreen> {
       throw const ApiError('无法读取该视频，请选择能正常播放的完整视频');
     }
     final selectedBytes = await target.length();
+    final recordedAt = await const MethodChannel(
+      'cn.group6.balance_mobile/video',
+    ).invokeMethod<String>('recordedAt', {'path': target.path});
     final old = path;
     path = target.path;
     filename = file.name;
-    start = videoStart;
+    final suggested = DateTime.tryParse(recordedAt ?? '')?.toLocal();
+    start =
+        suggested != null &&
+            suggested.year >= 2000 &&
+            !suggested.isAfter(DateTime.now())
+        ? suggested
+        : null;
     bytes = selectedBytes;
     duration = selectedDuration;
     requestId = null;
@@ -204,13 +213,9 @@ class _UploadState extends State<UploadScreen> {
         );
         if (!mounted || replace != true) return;
       }
-      final began = DateTime.now();
       final f = await ImagePicker().pickVideo(source: source);
       if (f != null) {
-        await accept(
-          f,
-          videoStart: source == ImageSource.camera ? began : null,
-        );
+        await accept(f);
       }
     } catch (e) {
       if (mounted) {
@@ -229,18 +234,65 @@ class _UploadState extends State<UploadScreen> {
     final now = DateTime.now();
     final date = await showDatePicker(
       context: context,
-      initialDate: start ?? now,
+      initialDate: start != null && start!.year >= 2000 && !start!.isAfter(now)
+          ? start!
+          : now,
       firstDate: DateTime(2000),
       lastDate: now,
     );
     if (date == null || !mounted) return;
-    final time = await showTimePicker(
+    var timeText = (start ?? now).toString().substring(11, 19);
+    final formKey = GlobalKey<FormState>();
+    final value = await showDialog<String>(
       context: context,
-      initialTime: TimeOfDay.fromDateTime(start ?? now),
+      builder: (context) => AlertDialog(
+        title: const Text('拍摄开始时间'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            initialValue: timeText,
+            onChanged: (value) => timeText = value,
+            keyboardType: TextInputType.datetime,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '时:分:秒',
+              hintText: '09:30:05',
+            ),
+            validator: (value) =>
+                RegExp(
+                  r'^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$',
+                ).hasMatch(value?.trim() ?? '')
+                ? null
+                : '请填写有效的时:分:秒',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState!.validate()) {
+                Navigator.pop(context, timeText.trim());
+              }
+            },
+            child: const Text('确定'),
+          ),
+        ],
+      ),
     );
-    if (time == null || !mounted) return;
+    if (value == null || !mounted) return;
+    final parts = value.split(':').map(int.parse).toList();
     setState(() {
-      start = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+      start = DateTime(
+        date.year,
+        date.month,
+        date.day,
+        parts[0],
+        parts[1],
+        parts[2],
+      );
       confirmed = false;
     });
     await save();
@@ -351,7 +403,7 @@ class _UploadState extends State<UploadScreen> {
       title: const Text('拍摄说明'),
       content: SingleChildScrollView(
         child: Text(
-          '拍清天平显示屏，连续录下三组各三次测量。拍摄后确认实际开始时间。${policy == null ? '' : '\n\n支持格式：${(policy!['allowed_extensions'] as List? ?? []).join('、')}\n文件大小：${policy!['max_file_size_bytes'] == null ? '未限制' : '${((policy!['max_file_size_bytes'] as num) / 1024 / 1024).toStringAsFixed(0)} MB 以内'}'}',
+          '先拍清人员编号和天平编号，再连续录下三组各三次测量，保持显示屏清晰。\n\n核对实际拍摄开始时间，精确到秒。视频自带时间仅供参考。${policy == null ? '' : '\n\n支持格式：${(policy!['allowed_extensions'] as List? ?? []).join('、')}\n文件大小：${policy!['max_file_size_bytes'] == null ? '未限制' : '${((policy!['max_file_size_bytes'] as num) / 1024 / 1024).toStringAsFixed(0)} MB 以内'}'}',
         ),
       ),
       actions: [
@@ -557,7 +609,12 @@ class _UploadState extends State<UploadScreen> {
             onChanged: busy
                 ? null
                 : (v) {
-                    setState(() => balance = v);
+                    setState(() {
+                      balance = v;
+                      final selected = balances.firstWhere((b) => b['id'] == v);
+                      department.text =
+                          selected['department']?.toString() ?? department.text;
+                    });
                     save();
                   },
           ),
@@ -616,7 +673,7 @@ class _UploadState extends State<UploadScreen> {
             label: Text(
               start == null
                   ? '填写视频开始时间'
-                  : '开始时间 ${start!.toString().substring(0, 16)}',
+                  : '开始时间 ${start!.toString().substring(0, 19)}',
             ),
           ),
           CheckboxListTile(

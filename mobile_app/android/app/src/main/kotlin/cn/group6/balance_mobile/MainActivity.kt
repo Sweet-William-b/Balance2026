@@ -10,11 +10,18 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.group6.balance_mobile/video")
             .setMethodCallHandler { call, result ->
-                if (call.method != "duration") { result.notImplemented(); return@setMethodCallHandler }
+                if (call.method != "duration" && call.method != "recordedAt") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(call.argument<String>("path"))
-                    result.success(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
+                    if (call.method == "duration") {
+                        result.success(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
+                    } else {
+                        result.success(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE))
+                    }
                 } catch (_: Exception) { result.success(null) }
                 finally { retriever.release() }
             }
