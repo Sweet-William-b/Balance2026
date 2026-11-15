@@ -1,0 +1,55 @@
+# 天平校验手机 App
+
+Flutter Android 视频采集端，当前版本 **1.1.0+6**。对接 Balance2026 的 `web` 分支 `968dab7`（2026-11-12 核对）。电脑负责 CPU 识别和判定，网页负责测量核对、提交及复核，手机负责采集和只读查询。
+
+## 工作人员操作
+
+1. 电脑启动最新版 `web` 后端，监听局域网地址 `0.0.0.0:8770`。
+2. 手机与电脑连接同一 Wi-Fi，在登录页“配置连接”填写 `http://电脑局域网IP:8770`，测试并保存。
+3. 使用电脑系统中的校验人员账号登录，拍摄完整视频或选择已有视频。
+4. 选择天平及砝码套装，核对部门和精确到秒的实际拍摄开始时间，然后上传。视频自带时间可作为填写参考，仍需工作人员确认。
+5. 查看上传与电脑处理进度，进入结果页查看九次示值和最新记录状态。测量核对及复核操作在网页完成。
+
+同一次上传失败后会保留文件及请求编号，重试时复用编号，后端可返回原任务。每个账号与电脑地址保留一份待上传采集，首页可继续。上传成功以电脑返回任务编号为准。
+
+## 安装与运行
+
+本次安装包为 `deliverables/balance-mobile-1.1.0-test.apk`，使用开发签名，包含 ARM32、ARM64 和 x86_64。正式分发需要团队的正式签名。APK 通过本地文件交付，Git 保存源码。
+
+```powershell
+adb install -r deliverables/balance-mobile-1.1.0-test.apk
+flutter pub get
+flutter run -d emulator-5554
+```
+
+模拟器新安装默认连接 `http://10.0.2.2:8770`。已安装旧版会保留原连接地址，升级后在“配置连接”核对实际端口。真机填写电脑局域网 IP。
+
+本机环境为 Flutter `D:\Tools\flutter`、Android SDK `D:\Android\Sdk`、Java `D:\and\jbr`。本机 Flutter 分析工具需使用英文盘符路径，示例将项目父目录映射到 N 盘。
+
+```powershell
+subst N: "C:\Users\zzz\OneDrive\桌面\软件项目管理"
+Set-Location N:\mobile_app
+flutter analyze --no-pub
+flutter test --no-pub
+flutter build apk --debug --no-pub
+```
+
+本机可选 Flutter Maven 缓存由未提交的 `android/local.properties` 中 `flutter.localMaven` 指定，其他开发机可使用自己的正常依赖源。
+
+## 接口与验证
+
+接口采用 `/api/v1`、Bearer 登录和 multipart 视频上传。手机任务与网页共用数据库及队列。记录详情读取嵌套设备信息、版本、使用前条件、复核意见以及后端格式化的测量值。原始 g/mg 示值按原文展示，缺失读数显示缺失及待核对状态。
+
+详见 [接口字段](docs/API.md)、[真实后端接入说明](docs/BACKEND_INTEGRATION.md) 和 [测试记录](docs/TEST_RESULTS.md)。
+
+使用隔离测试库和 `BALANCE_TASK_WORKER=0` 启动真实后端后，可运行实际 HTTP 接口测试。测试要求该隔离库已用 `python -m db.seed_demo --with-records` 写入合成演示数据，测试会上传样例文件并创建任务。
+
+```powershell
+flutter test --no-pub test/backend_contract_test.dart --dart-define=WEB_TEST_URL=http://127.0.0.1:8770
+```
+
+模拟器流程测试使用 `integration_test/web_app_test.dart`，测试视频由单独的本机文件服务提供，文件选择器使用测试替身。后端、登录、视频元数据读取和上传为真实实现。具体运行方式与验证边界见测试记录。
+
+## 旧模拟服务
+
+`tools/mock_server.py` 只用于手机独立调试，使用 8000 端口，生成明确标记的合成数据。连接它时显式配置地址或传入 `--dart-define=API_BASE_URL=http://10.0.2.2:8000`。测试账号及旧版验证记录只适用于该模拟服务。
