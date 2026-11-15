@@ -273,6 +273,27 @@ if warnings:
     for line in warnings[:8]:
         print(f"     {line}")
 
+section("⑤ 动效规范")
+
+style_text = (UI / "style.css").read_text(encoding="utf-8")
+login_text = (UI / "login.css").read_text(encoding="utf-8")
+app_text = (UI / "app.js").read_text(encoding="utf-8")
+
+check("定义了统一动效令牌", all(token in style_text for token in
+      ("--motion-fast", "--motion-base", "--motion-slow", "--ease-out")))
+check("页面进入类已接入", "is-page-entering" in style_text
+      and "is-page-entering" in app_text)
+check("支持 prefers-reduced-motion 降级",
+      "prefers-reduced-motion: reduce" in style_text
+      and "prefersReducedMotion" in app_text)
+check("没有 transition: all", "transition: all" not in style_text.lower())
+check("表格只动画前 8 行", "tr:nth-child(n+9)" in style_text)
+check("按钮忙碌态有 spinner", ".btn.is-busy::before" in style_text)
+check("弹窗有关闭动画", ".modal-overlay.is-closing" in style_text
+      and "is-closing" in (UI / "pages" / "common.js").read_text(encoding="utf-8"))
+check("登录卡片有进入动画", "authCardIn" in login_text)
+check("打印关闭动画", "animation: none !important" in style_text)
+
 # --------------------------------------------------------------------------- #
 print("\n" + "=" * 76)
 print(f"通过 {passed} 项，失败 {failed} 项" + (f"，提示 {len(warnings)} 项" if warnings else ""))

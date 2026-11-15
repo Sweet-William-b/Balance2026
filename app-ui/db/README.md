@@ -10,7 +10,11 @@
 
 | 文件 | 说明 |
 |---|---|
-| `schema.sql` | **建表**：17 张表、17 个索引、全部约束。**数据库无关的标准 SQL** |
+| `schema.sql` | **建表**：17 张基础表、17 个索引、全部约束。**数据库无关的标准 SQL** |
+| `migrations/002_task.sql` | **迁移 2**：手机/网页共用的 `recognition_task` 表 + `verification.updated_at` |
+| `migrations/003_balance_identity.sql` | **迁移 3**：天平设备唯一号、内部校正方式、默认套装、固定使用三砝码 |
+| `migrations/004_employee_identity.sql` | **迁移 4**：人员编号、任务/记录的视频人员核验状态 |
+| `migrations/005_record_template.sql` | **迁移 5**：记录模板/版本、天平绑定、按量程砝码与记录模板快照 |
 | `triggers.sqlite.sql` | **加固触发器**：审计/版本/快照只追加、已确认记录不可删。**SQLite 专用** |
 | `connection.py` | **连接层**。★ 全项目**唯一**允许出现数据库专有语句（`PRAGMA`）的地方 |
 | `migrate.py` | **迁移器**：版本管理、事务化建表、升级前自动备份 |
@@ -152,7 +156,7 @@ MIGRATIONS = (
 
 ---
 
-## 表结构总览（17 张）
+## 表结构总览（17 张基础表 + 5 张迁移表 = 22 张）
 
 ### 账户与权限
 | 表 | 说明 |
@@ -188,6 +192,8 @@ MIGRATIONS = (
 | 表 | 说明 |
 |---|---|
 | `file_object` | 文件索引。**库里只存路径，不存二进制** |
+| `recognition_task` | **迁移 2**：手机上传/网页本地文件的识别任务（状态、阶段、进度、错误、关联记录） |
+| `balance_used_weight` | **迁移 3**：每台天平固定使用的三个 `weight_item`；整盒套装本身仍可多于三个 |
 | `schema_version` | 迁移版本 |
 | `system_setting` | 系统参数 |
 

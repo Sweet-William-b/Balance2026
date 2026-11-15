@@ -54,3 +54,6 @@ desktop.ini
 .backup-*/
 *.tmp
 _*_tmp.py
+
+# Release 压缩包不进入源码仓库
+release/

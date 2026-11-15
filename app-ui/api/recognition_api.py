@@ -3,13 +3,14 @@
 ★ 这些接口原本直接写在 server.py 里，现在搬到这里，
   这样**所有** ``/api/*`` 都走同一张路由表和同一道权限门。
 
-识别任务绑定到有所有者的持久化草稿；runId 用于隔离轮询和结果。
+对外的路径与响应形状保持不变，前端不用改。
 """
 
 from __future__ import annotations
 
 import job
 import picker
+from services import video_preview
 from db import DatabaseError
 
 from .request import Request
@@ -46,29 +47,74 @@ def pick(request: Request) -> tuple[int, dict]:
     except picker.VideoError as exc:
         return 400, {"error": "bad_video", "message": str(exc), "path": chosen}
 
+    info["preview_url"] = video_preview.register(request.actor, info["path"])
     return 200, info
 
 
 def run(request: Request) -> tuple[int, dict]:
-    from services import recognition
-    task = recognition.start(request.db, request.actor, request.body)
-    return 202, {"ok": True, "status": task.status, "runId": task.id,
-                 "recordId": task.record_id, "video": task.video,
-                 "duration": task.video_info.get("duration"), "output_dir": str(task.output_dir)}
+    """启动识别。返回 202 —— 识别在后台线程里跑，界面靠 /api/poll 跟进。"""
+    video = request.need_str("video", label="视频路径")
+
+    try:
+        info = picker.probe_video(video)      # 服务端自己核一遍，不信任客户端
+    except picker.VideoError as exc:
+        return 400, {"error": "bad_video", "message": str(exc)}
+
+    try:
+        started = job.start(
+            info["path"],
+            max_seconds=request.get("max_seconds"),
+            skip_asr=bool(request.get("skip_asr")),
+            duration=info["duration"],
+            video_info=info,
+        )
+    except RuntimeError as exc:
+        return 409, {"error": "busy", "message": str(exc)}
+
+    return 202, {
+        "ok": True,
+        "status": started.status,
+        "video": info["path"],
+        "duration": info["duration"],
+        "output_dir": str(started.output_dir),
+    }
 
 
 def stop(request: Request) -> tuple[int, dict]:
-    from services import recognition
-    stopped = recognition.stop(request.db, request.actor, request.get("runId"))
+    stopped = job.stop_current()
     return 200, {"ok": stopped, "stopped": stopped}
 
 
 def poll(request: Request) -> tuple[int, dict]:
-    from services import recognition
-    return 200, recognition.poll(request.db, request.actor, request.q("runId"),
-        max(0, request.q_int("event", 0) or 0), max(0, request.q_int("stream", 0) or 0))
+    """增量取回进度 / 日志 / OCR 文字流。"""
+    event_index = request.q_int("event", 0) or 0
+    stream_index = request.q_int("stream", 0) or 0
+
+    current = job.current()
+    if current is None:
+        return 200, {
+            "status": "idle", "event_total": 0, "stream_total": 0,
+            "events": [], "stream": [], "progress": None,
+            "error": None, "result_ready": False,
+        }
+    return 200, current.poll(event_index, stream_index)
 
 
 def result(request: Request) -> tuple[int, dict]:
-    from services import recognition
-    return 200, recognition.result(request.db, request.actor, request.q("runId"))
+    """最近一次运行的结构化结果。
+
+    ⚠️ 结果目前只在内存里，服务重启就没了 —— 这要等 P3（记录持久化）才解决。
+    """
+    current = job.current()
+    if current is None:
+        return 404, {"error": "no_run", "message": "还没有运行过识别。"}
+    if current.status == "running":
+        return 409, {"error": "running", "message": "识别还在进行中，请等它结束。"}
+    if current.status != "done":
+        return 409, {"error": "no_result",
+                     "message": f"本次运行状态为 {current.status}，没有可用结果。"}
+
+    payload = current.to_result()
+    if payload is None:
+        return 500, {"error": "no_result", "message": "结果文件缺失或无法解析。"}
+    return 200, payload

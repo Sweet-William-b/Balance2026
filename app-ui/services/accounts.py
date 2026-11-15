@@ -1,4 +1,19 @@
-"""初始账户、人员维护与管理员密码重置。"""
+"""内置初始账户与人员管理。
+
+两块内容：
+
+1. **初始账户播种**（``seed_initial_accounts``）—— 全新库里装好三个角色的账户
+2. **人员管理**（FR-PER-01）—— 新增 / 修改 / 停用 / 重置口令
+
+★ 这里的都是**业务规则**，不是数据规则：
+    - 不能停用自己
+    - 不能把最后一个在用的管理员停用或降级
+    - 停用或重置口令必须立刻吊销该账户的会话
+    - 每一次变更都写审计（``config_change``）
+
+★ 账户**只停用、不删除**（FR-PER-01：停用后历史记录中的人员信息仍可追溯）。
+   所以本模块里没有删除函数。
+"""
 
 from __future__ import annotations
 
@@ -6,18 +21,26 @@ from db import SQLiteDatabase
 from models import accounts as accounts_model
 
 from . import audit
+from .auth import public_user
+from .errors import ConflictError, NotFoundError, ValidationError
 from .security import (
     DEFAULT_PASSWORD,
+    ROLE_LABELS,
     SEED_ACCOUNTS,
+    SEED_EMPLOYEE_NOS,
     hash_password,
+    is_valid_role,
+    validate_display_name,
+    validate_employee_no,
+    validate_login_name,
+    validate_password,
     verify_password,
 )
-from . import security, auth
-from .errors import ValidationError, ConflictError, NotFoundError
-from db import DatabaseError
-import re
 
 
+# --------------------------------------------------------------------------- #
+# 初始账户
+# --------------------------------------------------------------------------- #
 def seed_initial_accounts(db: SQLiteDatabase) -> list[str]:
     """全新数据库时装好内置账户。
 
@@ -36,10 +59,12 @@ def seed_initial_accounts(db: SQLiteDatabase) -> list[str]:
 
     with db.transaction():
         for login_name, display_name, role in SEED_ACCOUNTS:
+            employee_no = SEED_EMPLOYEE_NOS.get(login_name)
             user_id = accounts_model.insert_user(
                 db,
                 login_name=login_name,
                 display_name=display_name,
+                employee_no=employee_no,
                 role=role,
                 created_by=None,
                 must_change_pwd=False,        # 不强制改密，改由界面持续提示
@@ -76,72 +101,199 @@ def is_using_default_password(db: SQLiteDatabase, user: dict) -> bool:
     )
 
 
-def list_people(db):
-    return [auth.public_user(u) for u in accounts_model.list_users(db)]
+# --------------------------------------------------------------------------- #
+# 人员管理（FR-PER-01）
+# --------------------------------------------------------------------------- #
+def list_users(db: SQLiteDatabase) -> list[dict]:
+    """全部账户（不含任何密码字段），管理员在前。"""
+    return [public_user(row) for row in accounts_model.list_users(db)]
 
 
-def save_person(db, actor, data, user_id=None):
-    before = accounts_model.find_by_id(db, user_id) if user_id else None
-    if user_id and not before:
-        raise NotFoundError("人员不存在")
-    name = security.validate_display_name(data.get("displayName", ""))
-    role = data.get("role", "operator")
-    status = data.get("status", "active")
-    if role not in security.ROLE_ORDER or status not in ("active", "disabled"):
-        raise ValidationError("角色或账户状态无效")
-    code = str(data.get("employeeCode") or "").strip().upper() or None
-    if code and not re.fullmatch(r"[A-Z][A-Z0-9_-]{1,31}", code):
-        raise ValidationError("工号需为 2～32 位字母、数字、下划线或连字符，以字母开头")
-    department = str(data.get("department") or "").strip()[:64] or None
-    try:
-        with db.transaction():
-            if before and before["role"] == "admin" and before["status"] == "active":
-                if (role != "admin" or status != "active") and accounts_model.count_active_admins(db) <= 1:
-                    raise ConflictError("不能停用或降级最后一个在用管理员")
-            if before:
-                accounts_model.update_profile(db, user_id, display_name=name, role=role, updated_by=actor["id"])
-                accounts_model.set_status(db, user_id, active=status == "active", changed_by=actor["id"])
-                if before["role"] != role or status == "disabled":
-                    accounts_model.revoke_sessions_of_user(db, user_id)
-            else:
-                login = security.validate_login_name(data.get("loginName", ""))
-                password = security.validate_password(data.get("password", ""), login_name=login)
-                if accounts_model.find_by_login(db, login):
-                    raise ConflictError("登录名已存在")
-                user_id = accounts_model.insert_user(db, login_name=login, display_name=name, role=role,
-                    created_by=actor["id"], **security.hash_password(password))
-                accounts_model.set_status(db, user_id, active=status == "active", changed_by=actor["id"])
-            accounts_model.set_details(db, user_id, code, department)
-            after = accounts_model.find_by_id(db, user_id)
-            audit.record(db, action="config_change", actor=actor, target_type="user_account", target_id=user_id,
-                         before=before, after=after, detail="维护人员账户")
-    except DatabaseError as exc:
-        raise ConflictError("登录名或工号已被使用，请核对后重试") from exc
-    return auth.public_user(after)
+def _require(db: SQLiteDatabase, user_id: str) -> dict:
+    row = accounts_model.find_by_id(db, user_id)
+    if row is None:
+        raise NotFoundError("账户不存在")
+    return row
 
 
-def bootstrap_admin(db, actor, data):
-    """旧版仅有 operator 时，由已登录的本机用户显式建立首个管理员。"""
+def _snapshot(row: dict) -> dict:
+    """审计用的前后值。"""
+    return {
+        "login_name": row.get("login_name"),
+        "display_name": row.get("display_name"),
+        "employee_no": row.get("employee_no"),
+        "role": row.get("role"),
+        "status": row.get("status"),
+    }
+
+
+def create_user(
+    db: SQLiteDatabase,
+    *,
+    actor: dict | None,
+    login_name: str,
+    display_name: str,
+    role: str,
+    password: str,
+    employee_no: str | None = None,
+    client_ip: str | None = None,
+) -> dict:
+    """新增账户。登录名唯一，口令按统一规则校验。"""
+    login_name = validate_login_name(login_name)
+    display_name = validate_display_name(display_name)
+    if not is_valid_role(role):
+        raise ValidationError(f"角色不合法：{role}")
+    if accounts_model.find_by_login(db, login_name) is not None:
+        raise ConflictError(f"登录名 {login_name} 已存在")
+    employee_no = validate_employee_no(employee_no)
+    if employee_no and accounts_model.find_by_employee_no(db, employee_no):
+        raise ConflictError(f"人员编号 {employee_no} 已存在")
+    validate_password(password, login_name=login_name)
+
     with db.transaction():
-        if accounts_model.count_admins(db):
-            raise ConflictError("系统已有管理员，请联系管理员维护人员")
-        return save_person(db, actor, {**data, "role": "admin", "status": "active"})
+        user_id = accounts_model.insert_user(
+            db,
+            login_name=login_name,
+            display_name=display_name,
+            employee_no=employee_no,
+            role=role,
+            created_by=(actor or {}).get("id"),
+            must_change_pwd=False,
+            **hash_password(password),
+        )
+        audit.record(
+            db, action="config_change", actor=actor,
+            target_type="user_account", target_id=user_id,
+            after={"login_name": login_name, "display_name": display_name,
+                   "employee_no": employee_no, "role": role, "status": "active"},
+            detail=f"新增账户 {login_name}（{ROLE_LABELS.get(role, role)}）",
+            client_ip=client_ip,
+        )
+
+    return public_user(_require(db, user_id)) or {}
 
 
-def reset_password(db, actor, user_id, data, *, client_ip=None):
-    """由管理员显式重置；不记录口令，撤销目标账户的所有会话。"""
-    if data.get("resetConfirmed") is not True:
-        raise ValidationError("请确认重置该账户密码及撤销旧会话")
+def update_user(
+    db: SQLiteDatabase,
+    *,
+    actor: dict | None,
+    user_id: str,
+    display_name: str | None = None,
+    role: str | None = None,
+    employee_no: str | None = None,
+    client_ip: str | None = None,
+) -> dict:
+    """改姓名/角色/人员编号。"""
+    row = _require(db, user_id)
+    before = _snapshot(row)
+
+    if display_name is not None:
+        display_name = validate_display_name(display_name)
+
+    if employee_no is not None:
+        employee_no = validate_employee_no(employee_no)
+        if employee_no:
+            duplicate = accounts_model.find_by_employee_no(db, employee_no)
+            if duplicate and duplicate["id"] != user_id:
+                raise ConflictError(f"人员编号 {employee_no} 已存在")
+
+    if role is not None:
+        if not is_valid_role(role):
+            raise ValidationError(f"角色不合法：{role}")
+        if role != row["role"]:
+            if user_id == (actor or {}).get("id"):
+                raise ConflictError("不能修改自己的角色，请让另一位管理员操作")
+            if (row["role"] == "admin" and row["status"] == "active"
+                    and accounts_model.count_active_admins(db) <= 1):
+                raise ConflictError("系统至少要保留一个在用的系统管理员")
+
     with db.transaction():
-        user = accounts_model.find_by_id(db, user_id)
-        if not user:
-            raise NotFoundError("人员不存在")
-        password = security.validate_password(data.get("newPassword"), login_name=user["login_name"])
-        if data.get("confirmPassword") != password:
-            raise ValidationError("两次输入的新密码不一致")
-        accounts_model.set_password(db, user_id, updated_by=actor["id"], must_change_pwd=True,
-                                    **security.hash_password(password))
+        accounts_model.update_profile(
+            db, user_id, display_name=display_name, role=role,
+            employee_no=employee_no,
+            updated_by=(actor or {}).get("id"))
+        after = _snapshot(_require(db, user_id))
+        if after != before:
+            audit.record(
+                db, action="config_change", actor=actor,
+                target_type="user_account", target_id=user_id,
+                before=before, after=after,
+                detail="修改账户资料", client_ip=client_ip,
+            )
+
+    return public_user(_require(db, user_id)) or {}
+
+
+def set_user_active(
+    db: SQLiteDatabase,
+    *,
+    actor: dict | None,
+    user_id: str,
+    active: bool,
+    client_ip: str | None = None,
+) -> dict:
+    """启用 / 停用账户。停用会立即吊销该账户的全部会话。"""
+    row = _require(db, user_id)
+    active = bool(active)
+    wanted = "active" if active else "disabled"
+    if row["status"] == wanted:
+        return public_user(row) or {}          # 幂等
+
+    before = _snapshot(row)
+
+    if not active:
+        if user_id == (actor or {}).get("id"):
+            raise ConflictError("不能停用自己的账户")
+        if (row["role"] == "admin"
+                and accounts_model.count_active_admins(db) <= 1):
+            raise ConflictError("系统至少要保留一个在用的系统管理员")
+
+    with db.transaction():
+        accounts_model.set_status(
+            db, user_id, active=active, changed_by=(actor or {}).get("id"))
+        if not active:
+            # ★ 只改状态是不够的：他手上的旧会话必须立刻失效
+            accounts_model.revoke_sessions_of_user(db, user_id)
+        audit.record(
+            db, action="config_change", actor=actor,
+            target_type="user_account", target_id=user_id,
+            before=before, after=_snapshot(_require(db, user_id)),
+            detail="启用账户" if active else "停用账户（该账户会话已失效）",
+            client_ip=client_ip,
+        )
+
+    return public_user(_require(db, user_id)) or {}
+
+
+def reset_user_password(
+    db: SQLiteDatabase,
+    *,
+    actor: dict | None,
+    user_id: str,
+    new_password: str,
+    client_ip: str | None = None,
+) -> dict:
+    """管理员重置某账户的口令。
+
+    ★ 重置后吊销该账户全部会话 —— 否则"口令改了但对方还登着"没有任何意义。
+      重置自己的口令也会把自己踢下线，前端据此跳回登录页。
+    """
+    row = _require(db, user_id)
+    validate_password(new_password, login_name=row["login_name"])
+
+    with db.transaction():
+        accounts_model.set_password(
+            db, user_id,
+            updated_by=(actor or {}).get("id"),
+            must_change_pwd=False,
+            **hash_password(new_password),
+        )
         accounts_model.revoke_sessions_of_user(db, user_id)
-        audit.record(db, action="config_change", actor=actor, target_type="user_account", target_id=user_id,
-                     detail="管理员重置账户密码，全部旧会话已失效", client_ip=client_ip)
-        return auth.public_user(accounts_model.find_by_id(db, user_id))
+        audit.record(
+            db, action="config_change", actor=actor,
+            target_type="user_account", target_id=user_id,
+            detail=f"重置账户 {row['login_name']} 的口令（该账户会话已失效）",
+            client_ip=client_ip,
+        )
+
+    return public_user(_require(db, user_id)) or {}

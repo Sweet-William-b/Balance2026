@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>新建校验 · 电子天平日常校验</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=20261015-round3">
+<link rel="stylesheet" href="style.css?v=20261110-layout">
 </head>
 <body>
 
@@ -47,8 +47,6 @@
       </nav>
       <div class="topbar-right">
         <button class="btn btn-quiet" id="btn-sample" type="button">载入示例数据</button>
-        <button class="btn btn-quiet" id="btn-password" type="button">修改密码</button>
-        <button class="btn btn-quiet" id="btn-admin-init" type="button" hidden>创建首位管理员</button>
         <span class="user-chip">
           <span id="user-role">—</span>
           <b class="mono" id="user-label">—</b>
@@ -66,90 +64,21 @@
         <b>当前账户仍在使用公开的初始口令。</b>
         知道初始口令的任何人都能登录本系统 —— 请尽快修改密码。
       </p>
-      <p class="notice is-hidden" id="workbench-message" role="status" aria-live="polite"></p>
-      <section id="view-records" hidden>
-        <div class="page-head"><div><h1 id="records-title">我的记录</h1><p>草稿、视频证据与核对痕迹保存在本机服务的数据目录中。</p></div>
-          <button class="btn btn-primary" id="btn-new-record" type="button">新建校验</button></div>
-        <section class="card"><div class="card-head"><h2 id="record-list-title">校验记录</h2><button class="btn btn-ghost" id="btn-reload-records" type="button">刷新</button></div>
-          <form id="record-filter-form" class="query-form">
-            <label class="field query-balances"><span>天平（不选表示全部）</span><select id="query-balances" name="balanceId" multiple size="3" aria-describedby="query-balance-help"></select><small id="query-balance-help">按住 Ctrl 可选择多台天平</small></label>
-            <label class="field"><span>校验日期起</span><input name="dateFrom" type="date"></label><label class="field"><span>校验日期止（含当日）</span><input name="dateTo" type="date"></label>
-            <label class="field"><span>校验人员</span><select id="query-operator" name="operatorId"><option value="">全部人员</option></select></label>
-            <label class="field"><span>测量结论</span><select name="outcome"><option value="">全部结论</option><option value="pass">合格</option><option value="fail">不合格</option><option value="undetermined">无法判定</option></select></label>
-            <label class="field"><span>记录状态</span><select name="status"><option value="">全部状态</option><option value="draft">草稿</option><option value="pending_review">待复核</option><option value="rejected">已退回</option><option value="confirmed">已确认</option></select></label>
-            <div class="actions"><button class="btn btn-primary" type="submit">查询</button><button class="btn btn-ghost" id="record-filter-reset" type="button">重置筛选</button></div>
-          </form>
-          <p class="card-note" id="record-counts" role="status" aria-live="polite"></p><div class="table-wrap"><table class="data"><thead><tr><th>记录编号</th><th>天平</th><th>校验日期 / 人员</th><th>科室</th><th>读数 / 核对</th><th>测量结论</th><th>放行条件</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="record-list"></tbody></table></div>
-          <div class="query-pagination"><button class="btn btn-ghost" id="records-prev" type="button">上一页</button><span id="records-page"></span><button class="btn btn-ghost" id="records-next" type="button">下一页</button><label>每页 <select id="records-size"><option>20</option><option>50</option><option>100</option></select> 条</label></div>
-        </section>
-        <section class="card" id="pending-corrections" hidden><div class="card-head"><h2>待审批的受控更正</h2></div><div class="table-wrap"><table class="data"><thead><tr><th>原记录</th><th>申请人</th><th>申请原因</th><th>申请时间</th><th>操作</th></tr></thead><tbody id="correction-queue"></tbody></table></div></section>
-      </section>
-      <section id="view-review-detail" hidden><div class="page-head"><div><h1 id="review-detail-title">复核记录详情</h1><p id="review-record-summary"></p></div><button class="btn btn-ghost" id="btn-review-back" type="button">返回列表</button></div><div id="review-detail-host"></div></section>
-      <section id="view-audit" hidden>
-        <div class="page-head"><div><h1>审计日志</h1><p>按人员、日期、动作、结果和对象追溯操作；支持将完整筛选结果归档到本地。</p></div><button class="btn btn-ghost" id="audit-reload" type="button">刷新</button></div>
-        <section class="card">
-          <form id="audit-filter-form" class="query-form">
-            <label class="field"><span>操作日期起</span><input name="dateFrom" type="date"></label><label class="field"><span>操作日期止（含当日）</span><input name="dateTo" type="date"></label>
-            <label class="field"><span>操作账户</span><select id="audit-actor" name="actor"><option value="">全部账户</option></select></label>
-            <label class="field"><span>动作</span><select id="audit-action" name="action"><option value="">全部动作</option></select></label>
-            <label class="field"><span>结果</span><select id="audit-result" name="result"><option value="">全部结果</option></select></label>
-            <label class="field"><span>对象类型</span><select id="audit-type" name="targetType"><option value="">全部类型</option></select></label>
-            <label class="field"><span>对象编号（包含）</span><input name="target" maxlength="128"></label>
-            <div class="actions"><button class="btn btn-primary" type="submit">查询</button><button class="btn btn-ghost" id="audit-filter-reset" type="button">重置筛选</button></div>
-          </form>
-          <div class="card-head"><p class="card-note" id="audit-counts" role="status" aria-live="polite"></p><button class="btn btn-ghost" id="audit-export" type="button">归档当前筛选结果（JSON）</button></div>
-          <div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>账户</th><th>动作 / 结果</th><th>对象</th><th>说明</th><th>操作</th></tr></thead><tbody id="audit-list"></tbody></table></div>
-          <div class="query-pagination"><button class="btn btn-ghost" id="audit-prev" type="button">上一页</button><span id="audit-page"></span><button class="btn btn-ghost" id="audit-next" type="button">下一页</button><label>每页 <select id="audit-size"><option>20</option><option>50</option><option>100</option></select> 条</label></div>
-        </section>
-      </section>
-      <section id="view-users" hidden>
-        <div class="page-head"><div><h1>人员与权限</h1><p>管理员维护账户；天平及砝码配置由复核确认人员维护。</p></div><button class="btn btn-primary" id="btn-new-user" type="button">新增人员</button></div>
-        <section class="card"><div class="table-wrap"><table class="data"><thead><tr><th>登录名</th><th>姓名</th><th>工号</th><th>科室</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="user-list"></tbody></table></div></section>
-        <form id="person-form" class="card" hidden><div class="card-head"><h2 id="person-title">新增人员</h2></div>
-          <div class="form-grid"><label class="field"><span>登录名</span><input id="p-login" required maxlength="32"></label><label class="field"><span>姓名</span><input id="p-name" required maxlength="64"></label>
-            <label class="field"><span>工号（与视频卡片核对）</span><input id="p-code" maxlength="32"></label><label class="field"><span>科室</span><input id="p-department" maxlength="64"></label>
-            <label class="field"><span>角色</span><select id="p-role"><option value="operator">校验人员</option><option value="reviewer">复核确认人员</option><option value="admin">系统管理员</option></select></label>
-            <label class="field"><span>状态</span><select id="p-status"><option value="active">在用</option><option value="disabled">停用</option></select></label>
-            <label class="field" id="p-password-field"><span>初始密码（至少 8 位，含字母和数字）</span><input id="p-password" type="password" autocomplete="new-password" minlength="8"></label></div>
-          <div class="actions"><button class="btn btn-primary" type="submit">保存人员</button><button class="btn btn-ghost" id="btn-person-cancel" type="button">收起</button></div>
-        </form>
-      </section>
-      <section id="view-catalog" hidden>
-        <div class="page-head"><div><h1>天平清单</h1><p>配置按版本保存；历史草稿使用创建时的快照，更新配置需在草稿中明确选择。</p></div><button class="btn btn-primary" id="btn-new-balance" type="button">新增天平</button></div>
-        <section class="card"><div class="card-head"><h2>天平与测量计划</h2></div><div class="table-wrap"><table class="data"><thead><tr><th>编号 / 型号</th><th>科室</th><th>量程与分度值</th><th>标准砝码 g</th><th>版本 / 状态</th><th>操作</th></tr></thead><tbody id="balance-list-table"></tbody></table></div></section>
-        <form id="balance-form" class="card" hidden><div class="card-head"><h2>维护天平</h2></div><p class="card-note">Max、d、科室、型号及真实生效时间请按受控资料填写。记录按拍摄时间选择适用版本；允许限值按标称值 ±0.05% 保存。</p>
-          <div class="form-grid"><label class="field"><span>天平编号</span><input id="b-no" required maxlength="64"></label><label class="field"><span>型号</span><input id="b-model" required maxlength="64"></label>
-            <label class="field"><span>科室</span><input id="b-department" required maxlength="64"></label><label class="field"><span>量程类型</span><select id="b-range-type"><option value="single">单量程</option><option value="dual">双量程</option></select></label>
-            <label class="field"><span>量程 1 Max（g）</span><input id="b-max1" type="number" step="any" min="0" required></label><label class="field"><span>量程 1 d（mg）</span><input id="b-d1" type="number" step="any" min="0" required></label>
-            <label class="field"><span>量程 2 Max（g，仅双量程）</span><input id="b-max2" type="number" step="any" min="0"></label><label class="field"><span>量程 2 d（mg，仅双量程）</span><input id="b-d2" type="number" step="any" min="0"></label>
-            <label class="field"><span>内部校正方式</span><select id="b-internal"><option value="NA">不适用</option><option value="automatic">自动</option><option value="manual">手动</option></select></label><label class="field"><span>生效时间</span><input id="b-effective" type="datetime-local" required></label></div>
-          <div id="balance-weights" class="weight-fields"></div><label class="check-field"><input id="b-disabled" type="checkbox">停用天平</label>
-          <div class="actions"><button class="btn btn-primary" type="submit">保存配置版本</button><button class="btn btn-ghost" id="btn-balance-cancel" type="button">收起</button></div>
-        </form>
-        <section class="card"><div class="card-head"><h2>整盒砝码套装</h2><button class="btn btn-ghost" id="btn-new-weights" type="button">新增套装</button></div><div class="table-wrap"><table class="data"><thead><tr><th>整盒唯一号</th><th>可用标称值 g</th><th>版本 / 状态</th><th>操作</th></tr></thead><tbody id="weight-set-list"></tbody></table></div></section>
-        <form id="weights-form" class="card" hidden><div class="form-grid"><label class="field"><span>整盒砝码唯一号</span><input id="w-no" required maxlength="64"></label><label class="field"><span>标称值 g（用逗号分隔）</span><input id="w-values" required placeholder="200, 50, 10"></label><label class="field"><span>生效时间</span><input id="w-effective" type="datetime-local" required></label></div><label class="check-field"><input id="w-disabled" type="checkbox">停用套装</label><div class="actions"><button class="btn btn-primary" type="submit">保存套装版本</button><button class="btn btn-ghost" id="btn-weights-cancel" type="button">收起</button></div></form>
-      </section>
 
-      <!-- 视图由 app.js 的 hash 路由按角色权限切换。 -->
+      <!-- ══ 视图由 app.js 的 hash 路由切换 ══════════════════════════
+           P1 只实现了「新建校验」一页；其余菜单项跳到下面的占位视图。
+           这样做的好处：侧边栏每一项都真的能点、能跳，
+           而不是点了没反应或者跳进一张空白页。 -->
 
       <div id="view-new">
 
       <!-- ── 页头 ──────────────────────────────────────── -->
       <div class="page-head">
         <div>
-          <h1 id="new-record-title">新建校验</h1>
-          <p>导入完整视频，确认人员、天平和砝码套后进入数据核对。</p>
+          <h1>新建校验</h1>
         </div>
-        <button class="btn btn-danger" id="btn-cancel" type="button">退出本次校验</button>
+        <button class="btn btn-quiet" id="btn-cancel" type="button">重置本次校验</button>
       </div>
-
-      <!-- ── 步骤条 ────────────────────────────────────── -->
-      <ol class="steps" id="steps">
-        <li class="is-active" data-step="1"><i>1</i>导入视频</li>
-        <li data-step="2"><i>2</i>核对测量</li>
-        <li data-step="3"><i>3</i>提交复核</li>
-        <li data-step="4"><i>4</i>确认归档</li>
-      </ol>
 
       <!-- ── 视频 + 校验信息 ──────────────────────────── -->
       <div class="grid-2">
@@ -171,16 +100,15 @@
               <span>点击下方「选择视频」，从本机选取一段 MP4</span>
             </div>
             <div class="dz-filled is-hidden" id="dz-filled">
-              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="24" cy="24" r="17"/>
-                <path d="M16.5 24.5l5.5 5.5 10-11"/>
-              </svg>
-              <p>校验视频已选择</p>
-              <span class="mono" id="dz-file">—</span>
+              <video id="video-preview" controls playsinline preload="metadata" aria-label="检验视频预览"></video>
+              <span class="is-hidden" id="dz-file">—</span>
             </div>
           </div>
+          <p class="notice is-hidden" id="video-preview-error" role="status">
+            浏览器无法播放该视频，可<a id="video-preview-download" download>下载原视频</a>后使用本地播放器查看。
+          </p>
 
+          <div id="video-progress" hidden>
           <div class="kv">
             <span class="k">当前文件</span>
             <span class="v mono" id="video-name">—</span>
@@ -205,7 +133,10 @@
             <div><dt>稳定区间</dt><dd class="mono" id="stat-segments">0</dd></div>
           </dl>
 
+          </div>
+
           <p class="notice is-hidden" id="notice" role="status"></p>
+          <div class="task-error is-hidden" id="task-error" role="alert"></div>
 
           <div class="actions">
             <button class="btn btn-ghost" id="btn-pick" type="button">选择视频</button>
@@ -214,12 +145,13 @@
           </div>
         </section>
 
-        <section class="card" id="info-card">
+        <section class="card" id="info-card" data-ready="false">
           <div class="card-head">
             <h2>校验信息</h2>
-            <span class="badge badge-amber" id="info-badge">导入前确认</span>
+            <span class="badge" id="info-badge">待识别</span>
           </div>
 
+          <p class="info-empty">识别后自动填写天平、砝码和拍摄时间。</p>
           <div class="balance-list" id="balance-list">
             <article class="balance-card is-empty" id="balance-card">
               <div class="bc-top">
@@ -234,34 +166,29 @@
           <div class="form-grid">
             <label class="field">
               <span>校验人员</span>
-              <select id="f-operator" aria-label="校验人员"></select>
+              <input id="f-operator" type="text" readonly value="—">
             </label>
             <label class="field">
               <span>科室</span>
-              <input id="f-department" type="text" maxlength="64">
+              <input id="f-department" type="text" readonly value="—">
             </label>
             <label class="field">
               <span>天平条目</span>
-              <select id="f-balance" aria-label="天平条目"></select>
+              <input id="f-balance" type="text" readonly value="—">
             </label>
             <label class="field">
               <span>砝码套</span>
-              <select id="f-weights" aria-label="砝码套"></select>
+              <input id="f-weights" type="text" readonly value="—">
             </label>
             <label class="field">
-              <span>拍摄日期</span>
-              <input id="f-date" type="date">
+              <span>校验日期</span>
+              <input id="f-date" type="text" readonly value="—">
             </label>
             <label class="field">
               <span>视频拍摄开始</span>
-              <input id="f-time" type="time" step="60">
+              <input id="f-time" type="text" readonly value="—">
             </label>
-            <label class="field"><span>人员差异核实说明</span><input id="f-identity-note" maxlength="1000"></label><label class="field"><span>备注</span><input id="f-remark" maxlength="255" value="无"></label>
           </div>
-          <label class="check-field"><input id="f-start-confirmed" type="checkbox">已核对视频开始拍摄时间（精确到分钟）</label>
-          <label class="check-field"><input id="f-skip-asr" type="checkbox">跳过语音识别，按画面稳定示值建立候选</label>
-          <button class="btn btn-quiet" id="btn-refresh-config" type="button">加载适用的台账版本</button>
-          <p class="card-note" id="draft-label">尚未保存草稿</p>
 
           <div class="source-row">
             <span>人员来源 <b id="src-operator">—</b></span>
@@ -276,52 +203,6 @@
             <button class="btn btn-ghost" id="btn-draft" type="button">保存草稿</button>
             <button class="btn btn-primary" id="btn-next" type="button" disabled>进入测量核对</button>
           </div>
-        </section>
-
-      </div>
-
-      <div id="review-anchor"></div>
-      <section class="card" id="measurement-review" hidden>
-        <div class="card-head"><h2>九次测量核对与判定</h2><div><button class="btn btn-ghost" id="btn-reload-draft" type="button">重新载入已保存版本</button><button class="btn btn-primary" id="btn-save-review" type="button">保存并更新判定</button></div></div>
-        <p class="card-note">候选均需人工核对。点击定位回看视频；原始示值、单位和置信度保留在证据中。修改已有读数需填写原因。</p>
-        <div id="decision-summary" class="decision-summary" aria-live="polite"></div>
-        <p class="card-note" id="decision-saved-note">判定依据已保存的核对数据，修改后请保存更新。</p>
-        <p class="notice is-hidden" id="record-return-reason"></p>
-        <details id="record-context-details"><summary>记录信息与冻结配置</summary><div id="record-context"></div></details>
-        <ul id="submission-blockers" class="submission-blockers"></ul>
-        <ul id="draft-warnings" class="review-warnings"></ul>
-        <video id="evidence-video" controls preload="metadata" aria-label="校验视频证据"></video>
-        <p class="card-note" id="review-video-note"></p>
-        <div class="table-wrap"><table class="data review-table"><thead><tr><th>组 / 次</th><th>标称值 / 量程</th><th>视觉候选</th><th>原始数字</th><th>单位</th><th>规范化值 / 允许范围 g</th><th>逐次判定</th><th>视频秒数</th><th>绝对时间 / 置信度</th><th>核对</th><th>修正原因</th><th>证据</th></tr></thead><tbody id="review-rows"></tbody></table></div>
-        <details id="extra-details" open><summary>现场附加状态与放行条件</summary><div class="form-grid" id="extra-fields"></div></details>
-        <label class="field"><span>候选取舍核实说明（存在多余或未分组候选时必填）</span><textarea id="measurement-exception-note" maxlength="2000" rows="2"></textarea></label>
-        <label class="field" id="pending-amendment-field" hidden><span>待复核期间修改说明（保存后回到草稿，需重新提交）</span><textarea id="pending-amendment-reason" maxlength="2000" rows="2"></textarea></label>
-        <div id="identity-review-panel" class="identity-review-panel" hidden></div>
-        <div id="workflow-actions" class="workflow-actions"></div>
-        <p id="electronic-signatures" class="card-note"></p>
-        <div id="record-corrections"></div>
-        <details id="history-details"><summary>版本与操作记录</summary><div class="table-wrap"><table class="data"><thead><tr><th>版本 / 动作</th><th>人员</th><th>时间</th><th>说明</th><th>操作</th></tr></thead><tbody id="record-history"></tbody></table></div></details>
-      </section>
-
-      <!-- ── 实时输出 ──────────────────────────────────── -->
-      <div class="grid-2">
-
-        <section class="card" id="stream-card">
-          <div class="card-head">
-            <h2>识别文字流</h2>
-            <span class="mono subtle" id="stream-count">0 行</span>
-          </div>
-          <p class="card-note">程序当前正在读到的屏幕数字（逐采样帧）；约每 1.3 秒落盘一批。</p>
-          <ol class="stream mono" id="stream"></ol>
-        </section>
-
-        <section class="card" id="log-card">
-          <div class="card-head">
-            <h2>运行日志</h2>
-            <span class="mono subtle" id="log-count">0 行</span>
-          </div>
-          <p class="card-note">引擎原始输出，用于确认程序没有卡死。</p>
-          <ol class="stream stream-log mono" id="log"></ol>
         </section>
 
       </div>
@@ -355,9 +236,69 @@
         </div>
 
         <div class="groups" id="result-groups"></div>
+
+        <!-- 生成记录并提交复核（P3/P5）：九次全部匹配后才可用 -->
+        <div class="remark-box">
+          <label class="remark-field">
+            <span>备注</span>
+            <textarea id="record-remark" rows="2" maxlength="255"
+                      placeholder="默认为无">无</textarea>
+          </label>
+        </div>
+
+        <div class="actions" id="result-actions">
+          <button class="btn btn-primary" id="btn-submit-record" type="button" disabled>
+            提交复核
+          </button>
+          <span class="mono subtle" id="record-hint"></span>
+        </div>
       </section>
 
+      <details class="card disclosure recognition-diagnostics" id="recognition-details">
+        <summary class="disclosure-head"><h2>识别过程</h2><span class="disclosure-meta">文字流与运行日志</span></summary>
+        <div class="disclosure-body">
+      <div class="grid-2">
+
+        <section class="card" id="stream-card">
+          <div class="card-head">
+            <h2>识别文字流</h2>
+            <span class="mono subtle" id="stream-count">0 行</span>
+          </div>
+          <p class="card-note">逐采样帧读数，约 1.3 秒刷新。</p>
+          <ol class="stream mono" id="stream"></ol>
+        </section>
+
+        <section class="card" id="log-card">
+          <div class="card-head">
+            <h2>运行日志</h2>
+            <span class="mono subtle" id="log-count">0 行</span>
+          </div>
+          <p class="card-note">引擎原始输出。</p>
+          <ol class="stream stream-log mono" id="log"></ol>
+        </section>
+
+      </div>
+
+        </div>
+      </details>
+
       </div><!-- /view-new -->
+
+      <!-- ══ 已实现的其它页面：结构由 ui/pages/*.js 挂载 ══════════════
+           每个容器只占位，内容与事件全部由对应页面脚本生成。 -->
+      <div id="view-overview" hidden></div>
+      <div id="view-mine" hidden></div>
+      <div id="view-users" hidden></div>
+      <div id="view-audit" hidden></div>
+      <div id="view-backup" hidden></div>
+      <div id="view-templates" hidden></div>
+      <div id="view-balance" hidden></div>
+      <div id="view-tasks" hidden></div>
+      <div id="view-pending" hidden></div>
+      <div id="view-corrections" hidden></div>
+      <div id="view-records" hidden></div>
+      <div id="view-trend" hidden></div>
+      <div id="view-record-detail" hidden></div>
 
       <!-- ══ 占位视图：菜单里已实现权限、但页面尚未开发的条目 ══════ -->
       <section id="view-placeholder" hidden>
@@ -370,7 +311,7 @@
       </section>
 
       <footer class="foot">
-        <span id="foot-note">示值经人工核对后逐次判定；复核确认后锁定。测量结论与校验当日放行条件分别记录。</span>
+        <span id="foot-note">结果仅供复核，系统不做合格判定。示值来自屏幕 OCR，语音只用于关联。</span>
         <span class="mono subtle" id="foot-path">识别引擎 —</span>
       </footer>
 
@@ -378,15 +319,24 @@
   </div>
 </div>
 
-<dialog id="account-dialog"><form id="account-dialog-form"><h2 id="account-dialog-title"></h2><div id="account-dialog-fields"></div><p class="notice is-hidden" id="account-dialog-error"></p><div class="actions"><button class="btn btn-primary" type="submit">保存</button><button class="btn btn-ghost" id="account-dialog-cancel" type="button">取消</button></div></form></dialog>
-<dialog id="password-reset-dialog"><form id="password-reset-form"><h2>重置人员密码</h2><p id="password-reset-target"></p><label class="field"><span>新密码：至少 8 位，含字母和数字</span><input id="password-reset-new" type="password" minlength="8" autocomplete="new-password" required></label><label class="field"><span>再次输入新密码</span><input id="password-reset-repeat" type="password" minlength="8" autocomplete="new-password" required></label><label class="check-field"><input id="password-reset-confirm" type="checkbox" required><span>我已核对账户，确认重置密码并使其全部旧会话失效。</span></label><p class="notice is-hidden" id="password-reset-error" role="alert"></p><div class="actions"><button class="btn btn-primary" id="password-reset-submit" type="submit">确认重置密码</button><button class="btn btn-ghost" id="password-reset-cancel" type="button">取消</button></div></form></dialog>
-<dialog id="flow-dialog"><form id="flow-dialog-form"><h2 id="flow-dialog-title"></h2><p id="flow-dialog-description"></p><label class="field" id="flow-reason-field"><span id="flow-reason-label">操作意见</span><textarea id="flow-dialog-reason" rows="3" maxlength="2000"></textarea></label><label class="check-field"><input id="flow-dialog-confirm" type="checkbox" required><span id="flow-dialog-confirm-label">我已核对本次操作内容，确认以当前登录账户记录电子确认。</span></label><p id="flow-dialog-error" class="notice is-hidden" role="alert"></p><div class="actions"><button class="btn btn-primary" id="flow-dialog-submit" type="submit">确认</button><button class="btn btn-ghost" id="flow-dialog-cancel" type="button">取消</button></div></form></dialog>
-<dialog id="history-dialog"><h2>变更前后内容</h2><pre id="history-content"></pre><button class="btn btn-ghost" id="history-close" type="button">关闭</button></dialog>
-<dialog id="catalog-disable-dialog"><form id="catalog-disable-form"><h2>确认停用受控配置</h2><p id="catalog-disable-description"></p><label class="check-field"><input id="catalog-disable-confirm" type="checkbox" required><span>我已核对停用对象，确认执行停用。</span></label><div class="actions"><button class="btn btn-primary" type="submit">确认停用</button><button class="btn btn-ghost" id="catalog-disable-cancel" type="button">取消</button></div></form></dialog>
-<dialog id="audit-detail-dialog"><h2>审计条目详情</h2><pre id="audit-detail-content"></pre><button class="btn btn-ghost" id="audit-detail-close" type="button">关闭</button></dialog>
-<script src="record-tools.js?v=20261015-round3-fixes"></script>
-<script src="workbench.js?v=20261015-round3"></script>
-<script src="review-flow.js?v=20261015-round3"></script>
-<script src="app.js?v=20261015-round3"></script>
+<div class="toast-stack" id="toast-stack" role="status" aria-live="polite"></div>
+
+<script src="pages/common.js"></script>
+<script src="pages/workbench-overview.js"></script>
+<script src="pages/workbench-mine.js"></script>
+<script src="pages/admin-users.js"></script>
+<script src="pages/admin-audit.js"></script>
+<script src="pages/admin-backup.js"></script>
+<script src="pages/config-templates.js"></script>
+<script src="pages/config-balance.js"></script>
+<script src="pages/config-tasks.js"></script>
+<script src="pages/review-common.js"></script>
+<script src="pages/measurement-editor.js"></script>
+<script src="pages/review-pending.js"></script>
+<script src="pages/review-corrections.js"></script>
+<script src="pages/review-all.js"></script>
+<script src="pages/review-detail.js"></script>
+<script src="pages/review-trend.js"></script>
+<script src="app.js?v=20261110-layout"></script>
 </body>
 </html>

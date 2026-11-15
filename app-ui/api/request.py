@@ -9,25 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
-from pathlib import Path
 
 from db import SQLiteDatabase
 
 from services.errors import ValidationError
-
-
-@dataclass(frozen=True)
-class FileResponse:
-    path: Path
-    mime: str
-    filename: str | None = None
-
-
-@dataclass(frozen=True)
-class DownloadResponse:
-    data: bytes
-    mime: str
-    filename: str
 
 
 @dataclass
@@ -46,6 +31,8 @@ class Request:
     is_local: bool = False
     #: 已登录用户。由权限门在分发前填好；公开接口为 None
     actor: dict | None = None
+    #: 手机接口的请求标识（协议错误体里要回传）；旧接口为空串
+    request_id: str = ""
 
     # -- 参数读取 ------------------------------------------------------- #
     def q(self, name: str, default: str | None = None) -> str | None:

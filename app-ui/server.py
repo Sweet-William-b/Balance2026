@@ -17,7 +17,7 @@
 实现进度
 --------
 P0   数据库结构、连接层、迁移器
-P1/P3/P6   认证、人员、受控台账、九次证据草稿与任务恢复
+P1   认证与权限（当前）：登录、会话、三类角色、人员管理、越权留痕
 """
 
 from __future__ import annotations
@@ -29,20 +29,26 @@ import posixpath
 import re
 import sys
 import traceback
+import uuid
 import webbrowser
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse, quote
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import job
 from api import routes as api_routes
-from api.request import Request, FileResponse, DownloadResponse
+from api import v1 as api_v1
+from api.request import Request
 from db import DatabaseError, bootstrap, get_db, set_db
 from services import accounts as accounts_service
 from services import auth as auth_service
+from services import media as media_service
+from services import record_print
+from services import video_preview
 from services import security
-from services.errors import ServiceError
+from services import tasks as tasks_service
+from services.errors import RequestFormatError, ServiceError
 
 HERE = Path(__file__).resolve().parent
 UI_DIR = HERE / "ui"
@@ -51,13 +57,42 @@ RUNS_DIR = job.RUNS_DIR
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
 
-CURRENT_PHASE = "人员、受控配置与九次证据草稿"
+CURRENT_PHASE = "P1 · 认证与权限"
 
 #: 会话 Cookie 名
 SESSION_COOKIE = "balance_session"
 
 #: 本机地址（初始化接口只允许从这里访问）
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "localhost")
+
+
+def _parse_range(header: str, size: int) -> tuple[int, int]:
+    """解析单段 Range；非法/多段/越界抛 ValueError。"""
+    text = (header or "").strip()
+    if not text.lower().startswith("bytes="):
+        raise ValueError("unsupported range")
+    spec = text[6:].strip()
+    if not spec or "," in spec:
+        raise ValueError("multiple ranges")
+    if size <= 0:
+        raise ValueError("empty file")
+
+    start_text, sep, end_text = spec.partition("-")
+    if not sep:
+        raise ValueError("bad range")
+    if start_text == "":
+        suffix = int(end_text)
+        if suffix <= 0:
+            raise ValueError("bad suffix")
+        start = max(0, size - suffix)
+        end = size - 1
+    else:
+        start = int(start_text)
+        end = int(end_text) if end_text else size - 1
+        if start < 0 or start >= size or start > end:
+            raise ValueError("out of range")
+        end = min(end, size - 1)
+    return start, end
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -71,18 +106,6 @@ class Handler(SimpleHTTPRequestHandler):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(UI_DIR), **kwargs)
-
-    def finish(self):
-        try:
-            super().finish()
-        finally:
-            get_db().close()
-
-    def handle(self):
-        try:
-            super().handle()
-        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-            pass  # 浏览器关闭或跳转时中断 keep-alive，不作为服务错误刷日志。
 
     # 标准库默认不给 HTML/CSS/JS 带 charset，客户端可能按单字节解码而把中文弄乱。
     # 明确声明 UTF-8（页面里的 <meta charset> 只管 HTML，管不到 CSS/JS）。
@@ -105,12 +128,15 @@ class Handler(SimpleHTTPRequestHandler):
     # 响应
     # ------------------------------------------------------------------ #
     def send_json(self, payload: dict, status: int = 200,
-                  *, cookies: list[str] | None = None) -> None:
+                  *, cookies: list[str] | None = None,
+                  headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         for cookie in cookies or ():
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
@@ -120,13 +146,7 @@ class Handler(SimpleHTTPRequestHandler):
     # 请求
     # ------------------------------------------------------------------ #
     def read_json_body(self) -> dict:
-        from services.errors import ValidationError
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError as exc:
-            raise ValidationError("Content-Length 必须是非负整数") from exc
-        if not 0 <= length <= 1024 * 1024:
-            raise ValidationError("请求体过大或长度无效，最大 1 MiB")
+        length = int(self.headers.get("Content-Length") or 0)
         if not length:
             return {}
         raw = self.rfile.read(length)
@@ -135,57 +155,22 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             parsed = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            from services.errors import ValidationError
-            raise ValidationError(f"请求体不是合法的 JSON：{exc}") from exc
-        if not isinstance(parsed, dict):
-            raise ValidationError("请求体需为 JSON 对象")
-        return parsed
-
-    def send_file(self, file, *, head=False):
-        # 文件路径由已鉴权记录的索引提供，不接受客户端任意路径。
-        with file.path.open("rb") as source:
-            size = file.path.stat().st_size
-            start, end, status = 0, size - 1, 200
-            requested = self.headers.get("Range")
-            if requested:
-                match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested.strip())
-                valid = match is not None and any(match.groups()) and size > 0
-                if valid:
-                    first, last = match.groups()
-                    if first:
-                        start = int(first); end = min(int(last), size-1) if last else size-1
-                    else:
-                        start = max(0, size-int(last)); end = size-1
-                    valid = 0 <= start <= end < size
-                if not valid:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                status = 206
-            length = max(0, end-start+1)
-            self.send_response(status)
-            self.send_header("Content-Type", file.mime)
-            self.send_header("Content-Length", str(length))
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "private, no-store")
-            if file.filename:
-                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''"+quote(file.filename, safe=""))
-            if status == 206:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.end_headers()
-            if head:
-                return
-            source.seek(start)
-            while length:
-                block = source.read(min(1024*1024, length))
-                if not block:
-                    break
-                self.wfile.write(block); length -= len(block)
+            raise RequestFormatError(
+                f"请求体不是合法的 JSON：{exc}") from exc
+        return parsed if isinstance(parsed, dict) else {"_body": parsed}
 
     def session_token(self) -> str | None:
-        """从 Cookie 里取会话令牌。"""
+        """从 Authorization: Bearer 或 Cookie 里取会话令牌。
+
+        ★ 手机端按协议用 Bearer；网页端继续用 HttpOnly Cookie。
+          两者共用 session 表里的同一个令牌，互不影响。
+        """
+        header = self.headers.get("Authorization") or ""
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+            if token:
+                return token
+
         header = self.headers.get("Cookie")
         if not header:
             return None
@@ -203,7 +188,8 @@ class Handler(SimpleHTTPRequestHandler):
     def is_local(self) -> bool:
         return self.client_ip() in LOCAL_ADDRESSES
 
-    def build_request(self, method: str, body: dict | None = None) -> Request:
+    def build_request(self, method: str, body: dict | None = None,
+                      *, request_id: str = "") -> Request:
         parsed = urlparse(self.path)
         request = Request(
             db=get_db(),
@@ -215,12 +201,142 @@ class Handler(SimpleHTTPRequestHandler):
             client_ip=self.client_ip(),
             user_agent=(self.headers.get("User-Agent") or "")[:255],
             is_local=self.is_local(),
+            request_id=request_id,
         )
         # ① 解析会话：无论接口公开与否都做，公开接口也要知道是谁在调
         resolved = auth_service.resolve(request.db, request.token)
         if resolved is not None:
             request.actor = resolved["user"]
         return request
+
+    # ------------------------------------------------------------------ #
+    # 单日记录打印页
+    # ------------------------------------------------------------------ #
+    def send_html(self, body: str, *, status: int = 200) -> None:
+        raw = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def send_print_error(self, status: int, message: str) -> None:
+        from html import escape
+        self.send_html(
+            "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
+            "<title>无法导出</title></head><body style='font-family:sans-serif;"
+            "padding:40px;color:#000'><h1 style='font-size:20px'>无法导出</h1>"
+            f"<p>{escape(message)}</p></body></html>", status=status)
+
+    def handle_print_record(self) -> None:
+        parsed = urlparse(self.path)
+        match = re.match(r"^/print/records/([^/?#]+)/?$", parsed.path)
+        if not match:
+            return self.send_print_error(404, "打印地址不合法")
+        try:
+            request = self.build_request("GET")
+            if request.actor is None:
+                return self.send_print_error(401, "请先登录")
+            record_id = unquote(match.group(1))
+            html = record_print.render_for_record(
+                request.db, actor=request.actor, record_id=record_id,
+                client_ip=request.client_ip)
+            return self.send_html(html)
+        except ServiceError as exc:
+            return self.send_print_error(
+                getattr(exc, "http_status", 400), exc.message)
+        except Exception:                       # noqa: BLE001
+            traceback.print_exc()
+            return self.send_print_error(500, "生成打印页失败")
+
+    # ------------------------------------------------------------------ #
+    # 原始视频流
+    # ------------------------------------------------------------------ #
+    def handle_video(self, method: str) -> None:
+        parsed = urlparse(self.path)
+        match = re.match(r"^/api/(records|video-previews|tasks)/([^/]+)/video$", parsed.path)
+        if not match:
+            return self.send_json({"error": "not_found", "message": "视频地址不合法"}, 404)
+
+        try:
+            request = self.build_request(method)
+            if request.actor is None:
+                return self.send_json(
+                    {"error": "unauthorized", "message": "请先登录"}, 401)
+            kind, identifier = match.group(1), unquote(match.group(2))
+            if kind == "video-previews":
+                video = video_preview.selected_video(request.actor, identifier)
+            elif kind == "tasks":
+                video = video_preview.task_video(request.db, request.actor, identifier)
+            else:
+                video = media_service.get_video(request.db, identifier, request.actor)
+            download = (parse_qs(parsed.query).get("download") or [""])[0] == "1"
+            return self.send_video(video, method=method, download=download)
+        except ServiceError as exc:
+            return self.send_json(
+                {"error": getattr(exc, "code", "error"), "message": exc.message},
+                getattr(exc, "http_status", 400))
+        except Exception:                       # noqa: BLE001 - 兜底
+            traceback.print_exc()
+            return self.send_json(
+                {"error": "internal_error", "message": "视频读取失败"}, 500)
+
+    def send_video(self, video: dict, *, method: str, download: bool) -> None:
+        path: Path = video["path"]
+        size = int(video["sizeBytes"])
+        mime = video["mime"]
+        start, end = 0, max(0, size - 1)
+        status = 200
+        range_header = self.headers.get("Range")
+
+        if range_header:
+            try:
+                start, end = _parse_range(range_header, size)
+                status = 206
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        length = max(0, end - start + 1) if size else 0
+        filename = video["name"].replace('"', "")
+        ascii_filename = filename.encode("ascii", "ignore").decode("ascii")
+        if not ascii_filename or ascii_filename.startswith("."):
+            ascii_filename = "video" + path.suffix.lower()
+        disposition = "attachment" if download else "inline"
+
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Disposition",
+                         f'{disposition}; filename="{ascii_filename}"; '
+                         f"filename*=UTF-8''{quote(filename)}")
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+
+        if method == "HEAD" or length == 0:
+            return
+
+        try:
+            with path.open("rb") as source:
+                source.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = source.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     # ------------------------------------------------------------------ #
     # API 分发
@@ -230,21 +346,8 @@ class Handler(SimpleHTTPRequestHandler):
             body = self.read_json_body() if method in ("POST", "PATCH", "PUT") else {}
             request = self.build_request(method, body)
             status, payload = api_routes.dispatch(request)
-            if isinstance(payload, FileResponse):
-                return self.send_file(payload, head=method == "HEAD")
-            if isinstance(payload, DownloadResponse):
-                self.send_response(status)
-                self.send_header("Content-Type", payload.mime)
-                self.send_header("Content-Length", str(len(payload.data)))
-                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''"+quote(payload.filename, safe=""))
-                self.send_header("Cache-Control", "private, no-store")
-                self.end_headers()
-                self.wfile.write(payload.data)
-                return
             cookies = self.cookies_for(request, status, payload)
             return self.send_json(payload, status=status, cookies=cookies)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            return  # 视频跳转或关闭页面时浏览器主动断开。
         except ServiceError as exc:
             if isinstance(exc, ServiceError) and getattr(exc, "code", "") == "unauthorized":
                 # 未登录时顺手清掉坏 Cookie，免得浏览器一直带着
@@ -260,8 +363,6 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(
                 {"error": "internal_error",
                  "message": f"{type(exc).__name__}: {exc}"}, 500)
-        finally:
-            get_db().close()
 
     def cookies_for(self, request: Request, status: int, payload: dict) -> list[str]:
         """登录成功下发会话 Cookie，退出时清掉。"""
@@ -270,6 +371,39 @@ class Handler(SimpleHTTPRequestHandler):
         if request.path == "/api/logout":
             return [self.clear_cookie()]
         return []
+
+    # ------------------------------------------------------------------ #
+    # 手机端 /api/v1
+    # ------------------------------------------------------------------ #
+    def handle_v1(self, method: str) -> None:
+        """协议接口：Bearer 鉴权、统一错误体、X-Request-Id。
+
+        ★ 与旧 ``/api`` 完全分开：旧接口继续返回扁平错误体和 Cookie，
+          两端互不影响。
+        """
+        request_id = "req_" + uuid.uuid4().hex[:12]
+        try:
+            path = urlparse(self.path).path
+            content_type = (self.headers.get("Content-Type") or "").lower()
+            if (method == "POST" and path == "/api/v1/tasks"
+                    and "multipart/form-data" in content_type):
+                # 上传走流式解析，不能先把请求体读成 JSON
+                request = self.build_request("POST", {}, request_id=request_id)
+                status, payload = api_v1.tasks_api.upload_task(request, self)
+            else:
+                body = (self.read_json_body()
+                        if method in ("POST", "PATCH", "PUT") else {})
+                request = self.build_request(method, body, request_id=request_id)
+                status, payload = api_v1.routes.dispatch(request)
+        except ServiceError as exc:
+            status, payload = api_v1.routes.error_response(exc, request_id)
+        except DatabaseError:
+            status, payload = api_v1.routes.internal_error_response(request_id)
+        except Exception:                       # noqa: BLE001 - 兜底
+            traceback.print_exc()
+            status, payload = api_v1.routes.internal_error_response(request_id)
+
+        self.send_json(payload, status=status, headers={"X-Request-Id": request_id})
 
     def session_cookie(self, token: str, expires_at: str | None) -> str:
         # HttpOnly：JS 读不到，降低 XSS 后果
@@ -285,28 +419,49 @@ class Handler(SimpleHTTPRequestHandler):
     # 路由入口
     # ------------------------------------------------------------------ #
     def do_GET(self) -> None:  # noqa: N802  (标准库要求的命名)
-        if urlparse(self.path).path.startswith("/api/"):
+        path = urlparse(self.path).path
+        if path.startswith("/print/records/"):
+            return self.handle_print_record()
+        if path.startswith(("/api/records/", "/api/video-previews/", "/api/tasks/")) and path.endswith("/video"):
+            return self.handle_video("GET")
+        if path.startswith("/api/v1/"):
+            return self.handle_v1("GET")
+        if path.startswith("/api/"):
             return self.handle_api("GET")
         return super().do_GET()
 
-    def do_POST(self) -> None:  # noqa: N802
-        if urlparse(self.path).path.startswith("/api/"):
-            return self.handle_api("POST")
-        self.send_json({"error": "not_found", "message": "只支持 GET 和 POST"}, 404)
-
-    def do_HEAD(self) -> None:
-        if urlparse(self.path).path.startswith("/api/"):
-            return self.handle_api("HEAD")
+    def do_HEAD(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path.startswith(("/api/records/", "/api/video-previews/", "/api/tasks/")) and path.endswith("/video"):
+            return self.handle_video("HEAD")
         return super().do_HEAD()
 
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path.startswith("/api/v1/"):
+            return self.handle_v1("POST")
+        if path.startswith("/api/"):
+            return self.handle_api("POST")
+        self.send_json({"error": "not_found", "message": "只支持 GET、POST 和 PATCH"}, 404)
+
     def do_PATCH(self) -> None:  # noqa: N802
-        if urlparse(self.path).path.startswith("/api/"):
+        path = urlparse(self.path).path
+        if path.startswith("/api/v1/"):
+            return self.handle_v1("PATCH")
+        if path.startswith("/api/"):
             return self.handle_api("PATCH")
-        self.send_json({"error": "not_found", "message": "只支持 GET 和 POST"}, 404)
+        self.send_json({"error": "not_found", "message": "只支持 GET、POST 和 PATCH"}, 404)
 
     # 让控制台输出克制一点
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         sys.stderr.write(f"[ui] {self.address_string()} {fmt % args}\n")
+
+    def end_headers(self) -> None:
+        # 登录页/脚本/样式改了以后，避免浏览器继续拿旧缓存看不到新功能。
+        path = urlparse(self.path).path
+        if path.endswith((".html", ".js", ".css")):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
 
 
 # --------------------------------------------------------------------------- #
@@ -328,12 +483,6 @@ def main(argv=None) -> int:
         return 2
 
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    from instance_lock import InstanceLock
-    try:
-        instance = InstanceLock()
-    except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
-        return 3
 
     # 建库 / 升级。已有数据库且结构有变化时会自动先备份。
     try:
@@ -362,12 +511,6 @@ def main(argv=None) -> int:
         print(f"换一个端口试试：python server.py --port {args.port + 1}", file=sys.stderr)
         return 3
 
-    from services import catalog
-    from models import records
-    catalog.seed_f001(db)
-    records.recover_runs(db)
-    db.close()
-
     url = f"http://{args.host}:{server.server_port}/"
     print(f"界面地址：{url}")
     print(f"数据库　：{info['path']}（结构版本 {info['version']}）")
@@ -382,6 +525,11 @@ def main(argv=None) -> int:
         print(f"初始口令：{security.DEFAULT_PASSWORD}　⚠ 交付后请立即修改")
     elif auth_service.setup_required(db):
         print("提示　　：系统内没有任何账户，请在服务器本机打开页面创建管理员。")
+
+    if os.environ.get("BALANCE_TASK_WORKER", "1") != "0":
+        tasks_service.start_worker(db)
+    else:
+        print("识别任务工作线程：已禁用（BALANCE_TASK_WORKER=0）")
     if args.host not in LOCAL_ADDRESSES:
         print(f"⚠ 正在监听 {args.host} —— 同网段都可访问，而本服务没有 TLS。", file=sys.stderr)
     print("停止服务：Ctrl+C")
@@ -393,16 +541,12 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         print("\n已停止。")
     finally:
-        task = job.current()
-        if task and task.status == "running":
-            task.stop()
-            task.completed.wait(15)
+        tasks_service.stop_worker()
         server.server_close()
         try:
             db.close_all()
         except Exception:                        # noqa: BLE001
             pass
-        instance.close()
     return 0
 
 

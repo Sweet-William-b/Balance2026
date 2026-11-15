@@ -69,6 +69,7 @@ def query(
     limit: int = 100,
     offset: int = 0,
     actor_id: str | None = None,
+    actor_login: str | None = None,
     action: str | None = None,
     result: str | None = None,
     target_type: str | None = None,
@@ -86,6 +87,9 @@ def query(
     if actor_id:
         where.append("actor_id = ?")
         params.append(actor_id)
+    if actor_login:
+        where.append("actor_login LIKE ?")
+        params.append(f"%{actor_login}%")
     if action:
         where.append("action = ?")
         params.append(action)
@@ -116,19 +120,31 @@ def count(
     db: SQLiteDatabase,
     *,
     actor_id: str | None = None,
+    actor_login: str | None = None,
     action: str | None = None,
+    result: str | None = None,
+    target_type: str | None = None,
     since: str | None = None,
     until: str | None = None,
 ) -> int:
-    """满足条件的记录总数（分页用）。"""
+    """满足条件的记录总数（分页用）。筛选条件必须与 :func:`query` 完全一致。"""
     where: list[str] = []
     params: list[Any] = []
     if actor_id:
         where.append("actor_id = ?")
         params.append(actor_id)
+    if actor_login:
+        where.append("actor_login LIKE ?")
+        params.append(f"%{actor_login}%")
     if action:
         where.append("action = ?")
         params.append(action)
+    if result:
+        where.append("result = ?")
+        params.append(result)
+    if target_type:
+        where.append("target_type = ?")
+        params.append(target_type)
     if since:
         where.append("occurred_at >= ?")
         params.append(since)

@@ -1,0 +1,40 @@
+"""浏览器验收专用合成库，只写 app-ui/.cache/browser-acceptance。"""
+import json
+import sys
+from pathlib import Path
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP))
+from db import connect, bootstrap
+from db.seed_demo import seed_database
+from verify_acceptance import AcceptanceTests
+from services import verification as service
+
+folder = APP / ".cache" / "browser-acceptance"
+folder.mkdir(parents=True, exist_ok=True)
+db = connect(folder / "balance.db")
+bootstrap(db)
+seed_database(db)
+case = AcceptanceTests()
+case.db = db
+case.op = db.query_one("SELECT * FROM user_account WHERE login_name='operator'")
+case.rv = db.query_one("SELECT * FROM user_account WHERE login_name='reviewer'")
+case.balance = db.query_one("SELECT * FROM balance ORDER BY serial_no LIMIT 1")
+case.ws = db.query_one("SELECT * FROM weight_set ORDER BY set_no LIMIT 1")
+print_result = case.result()
+print_result["measurements"][3].update(display_value="50000.05", display_unit="mg", measured_value=50.00005)
+confirmed = case.confirm(case.create(print_result))
+second = service.create_from_run(db, actor=case.op, result=case.result(), weight_set_id=case.ws["id"],
+    video_start_time="2026-11-11T10:00:00+08:00")
+case.confirm(second)
+draft = case.create(case.result(.1))
+case.conditions(draft["record"]["id"])
+info = {"confirmed": confirmed["record"]["id"], "draft": draft["record"]["id"], "balance": case.balance["id"]}
+silent_path = APP / ".cache/acceptance-real-videos/case-4/result.json"
+if silent_path.is_file():
+    silent_result = json.loads(silent_path.read_text(encoding="utf-8"))
+    silent = service.create_from_run(db, actor=case.op, result=silent_result, balance_id=case.balance["id"],
+        weight_set_id=case.ws["id"], video_start_time="2026-11-10T10:00:00+08:00", allow_incomplete=True)
+    info["silent"] = silent["record"]["id"]
+(folder / "fixture.json").write_text(json.dumps(info), encoding="utf-8")
+db.close_all()
+print(json.dumps(info))

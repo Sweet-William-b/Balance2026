@@ -12,6 +12,9 @@
 """
 
 from .request import Request
-from . import auth_api, recognition_api, routes
+from . import (accounts_api, audit_api, auth_api, backup_api, balances_api,
+               recognition_api, records_api, routes, templates_api)
 
-__all__ = ["Request", "auth_api", "recognition_api", "routes"]
+__all__ = ["Request", "accounts_api", "audit_api", "auth_api", "backup_api",
+           "balances_api", "recognition_api", "records_api", "routes",
+           "templates_api"]

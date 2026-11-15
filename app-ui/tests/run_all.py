@@ -16,20 +16,22 @@ APP = Path(__file__).resolve().parent.parent
 
 #: (脚本相对路径, 说明)
 SUITE = (
+    ("tests/verify_video_preview.py", "选中视频预览 · 鉴权、Range、识别期间与恢复"),
+    ("tests/verify_acceptance.py", "验收缺陷 · 业务拦截、核对、历史版本、PDF、迁移"),
     ("db/verify_schema.py",       "P0 · 表结构、约束、触发器"),
     ("db/verify_migrate.py",      "P0 · 连接层、迁移、事务、备份"),
     ("tests/verify_picker.py",    "P1 · 文件对话框（位置不可用那个 bug）"),
     ("tests/verify_ui_style.py",  "P1 · 视觉规范：微软雅黑 + 对比度"),
     ("tests/verify_ui_static.py", "P1 · 前端静态一致性 + 权限矩阵"),
-    ("tests/test_ui_behavior.py", "前端记录切换与视频隔离"),
     ("tests/verify_p1_auth.py",   "P1 · 认证、会话、越权、人员管理"),
     ("tests/verify_p1_seed.py",   "P1 · 内置初始账户"),
+    ("tests/verify_p1_admin.py",  "P1 · 人员管理 / 审计查询 / 备份"),
+    ("tests/verify_p3_records.py", "P3/P4/P5 · 记录、判定与复核"),
+    ("tests/verify_p2_workflow.py", "P2 · 使用前条件与受控更正"),
+    ("tests/verify_p6_balance.py", "P6 · 天平清单与砝码套装"),
+    ("tests/verify_v1_api.py",    "手机接口 · /api/v1 协议与任务"),
+    ("tests/verify_media.py",     "视频查看 · Range/HEAD/鉴权"),
     ("tests/verify_p1_http.py",   "P1 · 真实 HTTP 端到端"),
-    ("tests/test_workbench.py",   "配置、九次草稿、迁移与任务可靠性"),
-    ("tests/test_review_workflow.py", "判定、放行、提交复核与受控更正"),
-    ("tests/test_review_http.py", "复核状态机真实 HTTP 与独立 Cookie"),
-    ("tests/test_query_export_audit.py", "组合查询、正式 PDF、审计权限与失败重试"),
-    ("tests/test_ui_features.py", "真实浏览器查询、审计与 PDF 下载"),
 )
 
 

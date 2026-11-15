@@ -4,6 +4,7 @@
 ★ 规则：这一层**不做业务判断** —— "能不能停用""密码对不对"在 services/ 里。
 """
 
-from . import accounts, audit
+from . import accounts, audit, balance, corrections, tasks, verification, weights
 
-__all__ = ["accounts", "audit"]
+__all__ = ["accounts", "audit", "balance", "corrections", "tasks",
+           "verification", "weights"]

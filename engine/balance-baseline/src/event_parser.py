@@ -2,7 +2,8 @@ import re
 
 DIGITS = dict(zip("零〇一二两三四五六七八九", [0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9]))
 NUM = r"[0-9零〇一二两三四五六七八九十百千万点.]+"
-EVENT = re.compile(rf"(?<![A-Za-z0-9零〇一二两三四五六七八九十百千万点.])(?P<weight>{NUM})\s*(?P<unit>毫克|克|mg|g)\s*[,，:：]?\s*第?\s*(?P<index>{NUM})\s*次(?:称量|称重|测量)?", re.I)
+# “课”仅在“重量 + 单位 + 第几次”称量语句中视为“克”的同音误识。
+EVENT = re.compile(rf"(?<![A-Za-z0-9零〇一二两三四五六七八九十百千万点.])(?P<weight>{NUM})\s*(?P<unit>毫克|克|课|mg|g)\s*[,，:：]?\s*第?\s*(?P<index>{NUM})\s*次(?:称量|称重|测量)?", re.I)
 
 
 def chinese_number(text):

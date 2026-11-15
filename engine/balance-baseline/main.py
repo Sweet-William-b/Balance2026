@@ -51,12 +51,17 @@ def arguments():
     parser.add_argument("--config", type=Path, default=ROOT / "config/default.yaml")
     parser.add_argument("--max-seconds", type=float, help="Short smoke test; omit for the complete video")
     parser.add_argument("--skip-asr", action="store_true", help="Visual-only diagnostic")
-    parser.add_argument("--plan", type=Path, help="受控的三组砝码计划 JSON；按视觉平台形成九次候选")
+    parser.add_argument("--expected-operator", default=None,
+                        help="Expected operator card code, e.g. JY001")
+    parser.add_argument("--identity-window", type=float, default=30.0,
+                        help="Seconds at the beginning used to mark an unverified operator")
     args = parser.parse_args()
     if not args.video.is_file():
         parser.error("Video file does not exist")
     if args.max_seconds is not None and args.max_seconds <= 0:
         parser.error("--max-seconds must be positive")
+    if args.identity_window is not None and args.identity_window <= 0:
+        parser.error("--identity-window must be positive")
     return args
 
 
@@ -90,7 +95,6 @@ def run(args):
     from src.stability import StabilityDetector
     from src.event_parser import parse_events
     from src.matcher import match_events
-    from src.measurement_plan import match_plan, visual_candidates
     from src.time_origin import resolve_time_origin, annotate_times
 
     started = time.perf_counter()
@@ -135,6 +139,9 @@ def run(args):
     rows, global_calls, roi_calls = [], 0, 0
     timings = {}
     gray_seconds, gray_calls, write_seconds = 0.0, 0, 0.0
+    expected_operator = (args.expected_operator or "").strip().upper()
+    identity_status = "not_checked" if not expected_operator else "unverified"
+    video_operator_no = None
     visual_started = time.perf_counter()
     last_progress = visual_started - 5
     progress("[3/5] 开始逐帧 OCR 和稳定示值检测；百分比仅表示视频画面处理进度。")
@@ -147,6 +154,8 @@ def run(args):
             (out / "timeline.csv").open("w", encoding="utf-8-sig", newline="") as timeline:
         writer = csv.DictWriter(timeline, fieldnames=fields)
         writer.writeheader()
+        timeline.flush()
+        last_timeline_flush = 0.0
         for timestamp, frame in sample_frames(args.video, fps, args.max_seconds, timings):
             debug = {"timestamp": timestamp}
             thumbnail = cv2.cvtColor(cv2.resize(frame, (64, 64)), cv2.COLOR_BGR2GRAY)
@@ -160,6 +169,16 @@ def run(args):
                 found = [c for c in found if c["unit"] or any(ch in c["raw_ocr"] for ch in ".,")
                          or (locator.active and iou(c["number_bbox"], locator.active["bbox"]) >= config["locator"]["association_iou"])]
                 ids.observe(items, timestamp)
+                if expected_operator:
+                    found_operator = ids.result().get("operator_id")
+                    if found_operator:
+                        video_operator_no = found_operator
+                        if found_operator != expected_operator:
+                            progress(
+                                f"[OPERATOR_MISMATCH] 视频人员编号 {found_operator} "
+                                f"与登录人员编号 {expected_operator} 不一致，已中止识别。")
+                            raise SystemExit(4)
+                        identity_status = "matched"
                 locator.observe(found, timestamp, frame.shape)
                 debug.update(global_ocr=items, global_candidates=found)
                 last_global = timestamp
@@ -247,6 +266,10 @@ def run(args):
             write_started = time.perf_counter()
             raw_file.write(json_dumps(debug, ensure_ascii=False, allow_nan=False) + "\n")
             writer.writerow({**row, "roi": json_dumps(roi)})
+            if timestamp - last_timeline_flush >= 1.3:
+                timeline.flush()
+                raw_file.flush()
+                last_timeline_flush = timestamp
             if timestamp - last_image >= config["debug"]["image_interval_seconds"]:
                 annotated = frame.copy()
                 for item in debug.get("global_ocr", []):
@@ -281,16 +304,10 @@ def run(args):
         progress(f"[4/5] 跳过语音识别：{'指定了 --skip-asr' if args.skip_asr else '视频没有音轨'}。")
     progress("[5/5] 匹配称量事件、解析日期时间并保存结果……")
     events = parse_events(segments, config["asr"]["merge_gap_seconds"], config["asr"]["min_event_seconds"])
-    plan_warnings = []
-    if args.plan:
-        import json
-        plan = json.loads(args.plan.read_text(encoding="utf-8"))
-        measurements, visual, plan_warnings = match_plan(plan, detector.segments, rows)
-        write_json(out / "measurement_plan.json", plan)
-    else:
-        measurements = match_events(events, detector.segments, config["matching"], rows, config["stability"])
-        visual = visual_candidates(detector.segments, rows)
-    write_json(out / "visual_candidates.json", visual)
+    measurements = match_events(events, detector.segments, config["matching"], rows, config["stability"])
+    from src.visual_candidates import visual_candidates
+    candidates = visual_candidates(detector.segments, max(config["stability"]["stable_seconds"], 3.0))
+    write_json(out / "visual_candidates.json", candidates)
     time_origin = resolve_time_origin(meta, segments, config.get("time", {}))
     annotate_times(time_origin, measurements, events, detector.segments, rows)
     write_json(out / "time_origin.json", time_origin)
@@ -300,7 +317,7 @@ def run(args):
         writer.writeheader()
         for row in rows:
             writer.writerow({**row, "roi": json_dumps(row["roi"])})
-    warnings = list(time_origin["warnings"]) + plan_warnings
+    warnings = list(time_origin["warnings"])
     if any(e["timestamp_source"] == "asr_word_after_gap" for e in events):
         warnings.append("asr_word_alignment_gap_timestamp_approximate")
     identity = ids.result()
@@ -340,7 +357,6 @@ def run(args):
                "readings_with_unit": sum(r["value_g"] is not None for r in rows),
                "stable_segments": len(detector.segments), "speech_events": len(events),
                "matched_events": sum(r["status"] == "matched" for r in measurements),
-               "expected_measurements": len(measurements),
                "visual_seconds": visual_seconds, "asr_seconds": asr_seconds,
                "model_load_seconds": model_seconds, **timings,
                "global_ocr_seconds": ocr.seconds,
@@ -349,14 +365,17 @@ def run(args):
                "visual_write_seconds": write_seconds,
                "wall_seconds": time.perf_counter() - wall_started,
                "total_seconds": time.perf_counter() - started}
-    write_json(out / "result.json", {**identity, "measurements": measurements, "visual_candidates": visual,
+    write_json(out / "result.json", {**identity, "measurements": measurements,
+                                  "visual_candidates": candidates,
                                   "warnings": warnings, "metrics": metrics, "asr_info": asr_info,
                                   "time_origin": time_origin,
                                   "identity_sources": identity_sources, "vision_identity": vision_identity,
+                                  "operator_identity_status": identity_status,
+                                  "video_operator_no": video_operator_no,
                                   "confidence_definition": "OCR score, not calibrated accuracy"})
     write_json(out / "metrics.json", metrics)
     print(json_dumps(metrics, ensure_ascii=False, indent=2), flush=True)
-    progress(f"识别完成：匹配 {metrics['matched_events']}/{len(measurements)} 个测量位置；"
+    progress(f"识别完成：匹配 {metrics['matched_events']}/{metrics['speech_events']} 个称量事件；"
              f"处理耗时 {metrics['total_seconds']:.1f} 秒。结果目录：{out}")
 
 

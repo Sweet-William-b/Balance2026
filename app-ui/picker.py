@@ -15,11 +15,61 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import store
+
+_CST = timezone(timedelta(hours=8))
+_TIME_TAGS = ("creation_time", "com.apple.quicktime.creationdate",
+              "recording_time", "date", "datetime")
+
+
+def _parse_time_value(raw: str) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    # ffprobe/iPhone 常见两种格式：ISO 8601 和 2026-10-31 08:22:00。
+    text = text.replace("Z", "+00:00")
+    if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}", text):
+        text = text.replace(" ", "T", 1)
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_CST)
+    return moment.astimezone(_CST)
+
+
+def _suggest_start_time(data: dict, filename: str) -> tuple[str | None, str | None]:
+    """从容器标签和文件名提取拍摄时间；只返回明确解析成功的时间。"""
+    tags = []
+    fmt = (data.get("format") or {}).get("tags") or {}
+    tags.append(fmt)
+    for stream in data.get("streams") or []:
+        tags.append(stream.get("tags") or {})
+    for scope in tags:
+        for key in _TIME_TAGS:
+            moment = _parse_time_value(scope.get(key, ""))
+            if moment is not None:
+                return moment.isoformat(timespec="seconds"), "video_metadata"
+
+    match = re.search(
+        r"(?<!\d)(20\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)"
+        r"[ _T-]?([0-2]\d)[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)(?!\d)",
+        filename or "")
+    if match:
+        try:
+            moment = datetime(*(int(part) for part in match.groups()),
+                              tzinfo=_CST)
+            return moment.isoformat(timespec="seconds"), "filename"
+        except ValueError:
+            pass
+    return None, None
 
 # 复用已完成的引擎封装，避免重复实现解释器/ffmpeg 的探测逻辑
 #: 本文件所在目录（app-ui）
@@ -227,7 +277,7 @@ def probe_video(path: str | Path) -> dict:
     try:
         done = subprocess.run(
             [str(_ffprobe_path()), "-v", "error",
-             "-show_entries", "format=duration,size:stream=index,codec_type,width,height",
+             "-show_entries", "format=duration,size:format_tags:stream=index,codec_type,width,height:stream_tags",
              "-of", "json", str(target)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60, creationflags=_NO_WINDOW,
@@ -254,6 +304,7 @@ def probe_video(path: str | Path) -> dict:
     except (TypeError, ValueError):
         raise VideoError("读不到视频时长。") from None
 
+    suggested, source = _suggest_start_time(data, target.name)
     return {
         "path": str(target),
         "name": target.name,
@@ -262,6 +313,8 @@ def probe_video(path: str | Path) -> dict:
         "height": int(video.get("height") or 0),
         "has_audio": any(s.get("codec_type") == "audio" for s in streams),
         "size_bytes": int((data.get("format") or {}).get("size") or target.stat().st_size),
+        "suggested_start_time": suggested,
+        "start_time_source": source,
     }
 
 

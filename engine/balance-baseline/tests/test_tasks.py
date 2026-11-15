@@ -28,7 +28,7 @@ r=dict(balance_id='F001',operator_id='JY001',warnings=[],time_origin=dict(status
        measurements=[dict(status='matched',measured_value=50,measurement_datetime='2026-09-10T14:00:00+08:00')])
 if tag==b'P': r.update(balance_id=None, time_origin=dict(status='date_only')); r['measurements'][0]['measurement_datetime']=None
 (out/'result.json').write_text(json.dumps([] if tag==b'I' else r))
-(out/'timeline.csv').write_bytes(b'fixture_only\\n')
+(out/'timeline.csv').write_text('fixture_only\\n')
 '''
 
 

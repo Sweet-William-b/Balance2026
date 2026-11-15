@@ -1,6 +1,6 @@
 """单任务识别作业。
 
-一次只允许一个作业在跑。活动进度保留在内存中；服务层持久化任务、草稿与证据。
+一次只允许一个作业在跑（与计划一致）。作业状态全在内存里，界面通过轮询取增量。
 
 数据来源
 --------
@@ -21,11 +21,9 @@ import re
 import threading
 import time
 from pathlib import Path
-from uuid import uuid4
 
 import picker
 import store
-from db import data_dir
 from picker import recognizer
 from recognition_api import (
     ProgressEvent,
@@ -35,7 +33,7 @@ from recognition_api import (
 )
 
 HERE = Path(__file__).resolve().parent
-RUNS_DIR = data_dir() / "runs"
+RUNS_DIR = HERE / "runs"
 
 #: 单次轮询最多返回多少条文字流（刷新页面后避免一次性灌爆浏览器）
 STREAM_BURST_LIMIT = 500
@@ -88,19 +86,12 @@ class Job:
 
     def __init__(self, video: str, output_dir: Path, *, duration: float = 0.0,
                  max_seconds: float | None = None, skip_asr: bool = False,
-                 video_info: dict | None = None, owner_id=None, record_id=None,
-                 plan=None, prepare=None, complete=None, finished=None):
+                 video_info: dict | None = None):
         self.video = video
         self.output_dir = Path(output_dir)
         self.max_seconds = max_seconds
         self.skip_asr = skip_asr
         self.video_info = video_info or {}
-        self.id = uuid4().hex
-        self.owner_id, self.record_id = owner_id, record_id
-        self.plan = plan
-        self._prepare, self._complete, self._finished = prepare, complete, finished
-        self._engine_video = video
-        self._accepting_stop = True
 
         self.status = "idle"              # idle | running | done | failed | stopped
         self.error: str | None = None
@@ -110,13 +101,10 @@ class Job:
         self.per_call: float | None = None
 
         self._lock = threading.Lock()
-        self._stream_read_lock = threading.Lock()
         self._events: list[dict] = []
-        self._event_offset = 0
         self._stream: list[dict] = []
         self._stream_offset = 0
         self._tail_stop = threading.Event()
-        self.completed = threading.Event()
         self._process = None
         self._started_at: float | None = None
         self._finished_at: float | None = None
@@ -148,7 +136,7 @@ class Job:
         被受限环境拒绝时回退到 ``Popen.kill()``。
         """
         with self._lock:
-            if self.status != "running" or not self._accepting_stop:
+            if self.status != "running":
                 return False
             self.stop_requested = True
             process = self._process
@@ -163,9 +151,6 @@ class Job:
     def _on_process(self, process) -> None:
         with self._lock:
             self._process = process
-            cancelled = self.stop_requested
-        if cancelled:
-            terminate(process)
 
     def _on_progress(self, event: ProgressEvent) -> None:
         raw = event.raw
@@ -185,71 +170,36 @@ class Job:
         with self._lock:
             self._events.append(entry)
             if len(self._events) > EVENT_LIMIT:
-                removed = len(self._events) - EVENT_LIMIT
-                del self._events[:removed]
-                self._event_offset += removed
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        with (self.output_dir / "job.log").open("a", encoding="utf-8") as log:
-            log.write(raw + "\n")
+                del self._events[:len(self._events) - EVENT_LIMIT]
 
     def _run(self) -> None:
         try:
-            if self._prepare:
-                self._prepare(self)
-            if self.stop_requested:
-                raise RecognitionError("已中止")
-            extra = {}
-            if self.plan is not None:
-                plan_path = self.output_dir / "measurement_plan_input.json"
-                plan_path.write_text(json.dumps(self.plan, ensure_ascii=False), encoding="utf-8")
-                extra["extra_args"] = ["--plan", str(plan_path)]
             result = recognizer().recognize(
-                video=self._engine_video,
+                video=self.video,
                 output=self.output_dir,
                 on_progress=self._on_progress,
                 on_process=self._on_process,
                 max_seconds=self.max_seconds,
                 skip_asr=self.skip_asr,
-                **extra,
             )
-            with self._lock:
-                cancelled = self.stop_requested
-                if not cancelled:
-                    self._accepting_stop = False
-            if cancelled:
-                with self._lock:
-                    self.status = "stopped"
-            else:
-                if self._complete:
-                    self._complete(self, result)
-                try:
-                    self._finalize(result)
-                except OSError:
-                    pass  # 耗时校准失败不影响已保存的识别证据。
-                with self._lock:
-                    self.result = result
-                    self.status = "done"
         except RecognitionError as exc:
             with self._lock:
                 self.status = "stopped" if self.stop_requested else "failed"
                 self.error = None if self.stop_requested else str(exc)
         except Exception as exc:                      # noqa: BLE001  (兜底，避免线程静默死掉)
             with self._lock:
-                self.status = "stopped" if self.stop_requested else "failed"
-                self.error = None if self.stop_requested else f"{type(exc).__name__}: {exc}"
+                self.status = "failed"
+                self.error = f"{type(exc).__name__}: {exc}"
+        else:
+            with self._lock:
+                self.result = result
+                self.status = "done"
+            self._finalize(result)
         finally:
             self._tail_stop.set()
             self._read_stream()                       # 收尾再读一次，别漏最后一批
             with self._lock:
                 self._finished_at = time.time()
-            if self._finished:
-                try:
-                    self._finished(self)
-                except Exception as exc:
-                    with self._lock:
-                        self.status = "failed"
-                        self.error = f"任务状态保存失败：{exc}"
-            self.completed.set()
 
     @staticmethod
     def _processed_seconds(result: RecognitionResult) -> float:
@@ -303,10 +253,6 @@ class Job:
             self._tail_stop.wait(0.5)
 
     def _read_stream(self) -> None:
-        with self._stream_read_lock:
-            self._read_stream_once()
-
-    def _read_stream_once(self) -> None:
         path = self.output_dir / "debug" / "raw_ocr.jsonl"
         try:
             if not path.is_file():
@@ -390,14 +336,14 @@ class Job:
             "remaining": None if remaining is None else round(remaining, 1),
             "segments": segments,
             "frames": frames,
-            "stage": next((e["stage"] for e in reversed(self._events) if e.get("stage")), None),
-            "stageLabel": next((e["label"] for e in reversed(self._events) if e.get("stage")), ""),
+            "stage": latest.get("stage") if latest else None,
+            "stageLabel": latest.get("label") if latest else "",
         }
 
     def poll(self, event_index: int, stream_index: int) -> dict:
         """取回自 ``event_index`` / ``stream_index`` 之后的增量。"""
         with self._lock:
-            event_total = self._event_offset + len(self._events)
+            event_total = len(self._events)
             stream_total = len(self._stream)
 
             if event_index < 0:
@@ -415,7 +361,7 @@ class Job:
                 "status": self.status,
                 "event_total": event_total,
                 "stream_total": stream_total,
-                "events": self._events[max(0, event_index - self._event_offset):],
+                "events": self._events[event_index:],
                 "stream": stream,
                 "progress": self._progress_locked(),
                 "error": self.error,
@@ -425,8 +371,6 @@ class Job:
                 "output_dir": str(self.output_dir),
                 "video": self.video,
                 "video_info": self.video_info,
-                "runId": self.id,
-                "recordId": self.record_id,
             }
 
     def to_result(self) -> dict | None:
@@ -449,12 +393,6 @@ class Job:
                 "status": m.status,
                 "relation": m.match_relation,
                 "reason": m.reason or m.reason_message,
-                "reasonMessage": m.reason_message,
-                "timestamp": m.raw.get("timestamp"),
-                "displayTimestamp": m.raw.get("display_reading_timestamp"),
-                "measurementDatetime": m.raw.get("measurement_datetime"),
-                "confidence": m.raw.get("confidence"),
-                "diagnostics": m.raw.get("unmatched_diagnostics"),
             })
 
         groups = []
@@ -480,7 +418,7 @@ class Job:
             "matched": len(result.matched),
             "total": len(result),
             "seconds": round(result.seconds, 1),
-            "timeStatus": {"resolved": "complete"}.get(time_origin.get("status"), time_origin.get("status")),
+            "timeStatus": time_origin.get("status"),
             "warnings": result.warnings,
             "measurements": measurements,
             "groups": groups,
@@ -504,7 +442,7 @@ def current() -> Job | None:
 
 def start(video: str, *, max_seconds: float | None = None,
           skip_asr: bool = False, duration: float = 0.0,
-          video_info: dict | None = None, registered=None, **options) -> Job:
+          video_info: dict | None = None) -> Job:
     """启动一个作业。已有作业在跑时抛 ``RuntimeError``。"""
     global _current
 
@@ -513,23 +451,12 @@ def start(video: str, *, max_seconds: float | None = None,
             raise RuntimeError("已有识别任务在运行，请等它结束或先中止。")
 
         stem = Path(video).stem[:32] or "video"
-        output_dir = RUNS_DIR / f"{time.strftime('%Y%m%d_%H%M%S')}_{stem}_{uuid4().hex}"
+        output_dir = RUNS_DIR / f"{time.strftime('%Y%m%d_%H%M%S')}_{stem}"
         job = Job(video, output_dir, duration=duration, max_seconds=max_seconds,
-                  skip_asr=skip_asr, video_info=video_info, **options)
-        if registered:
-            registered(job)
-        job.status = "running"  # 在锁内预约，线程启动前也不可再次占用。
+                  skip_asr=skip_asr, video_info=video_info)
         _current = job
 
-    try:
-        job.start()
-    except Exception:
-        with job._lock:
-            job.status = "failed"
-        if job._finished:
-            job._finished(job)
-        job.completed.set()
-        raise
+    job.start()
     return job
 
 
