@@ -89,6 +89,7 @@ def run(args):
     import yaml
     from src.video import metadata, sample_frames, extract_audio
     from src.ocr import OCR
+    from src.image_io import write_image
     from src.reading_parser import candidates, parse_reading, prefer_reading, attach_current_unit
     from src.display_locator import DisplayLocator, iou
     from src.id_recognizer import CardIdentityRecognizer
@@ -277,8 +278,8 @@ def run(args):
                     cv2.polylines(annotated, [polygon], True, (0, 255, 0), 1)
                 if roi:
                     cv2.rectangle(annotated, (roi[0], roi[1]), (roi[2], roi[3]), (0, 0, 255), 2)
-                    cv2.imwrite(str(out / "detected_rois" / f"{timestamp:09.3f}.jpg"), crop)
-                cv2.imwrite(str(out / "debug" / f"{timestamp:09.3f}.jpg"), annotated)
+                    write_image(out / "detected_rois" / f"{timestamp:09.3f}.jpg", crop)
+                write_image(out / "debug" / f"{timestamp:09.3f}.jpg", annotated)
                 last_image = timestamp
             write_seconds += time.perf_counter() - write_started
             now = time.perf_counter()
