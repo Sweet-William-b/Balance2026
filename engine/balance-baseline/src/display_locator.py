@@ -53,10 +53,13 @@ class DisplayLocator:
                     timestamp - t["last"] <= 1.5]
         def score(t):
             b = t["bbox"]
-            return math.log1p((b[2]-b[0])*(b[3]-b[1])) + min(t["hits"], 10) + min(t["changes"], 5) + min(t["unit_hits"], 5)
+            return math.log1p((b[2]-b[0])*(b[3]-b[1])) + min(t["hits"], 10 if t["unit_hits"] else self.config.get("unitless_hit_cap", 3)) + min(t["changes"], 5) + min(t["unit_hits"], 5)
         if eligible:
             best = max(eligible, key=score)
-            if self.active is None or (best is not self.active and score(best) > score(self.active) + self.config["switch_margin"]):
+            # Repetition alone must not lock onto a printed decimal label.
+            # Keep normal hysteresis once any explicit unit supported the track.
+            margin = self.config["switch_margin"] if self.active and self.active["unit_hits"] else 0
+            if self.active is None or (best is not self.active and score(best) > score(self.active) + margin):
                 self.active = best
         return self.roi(shape)
 
