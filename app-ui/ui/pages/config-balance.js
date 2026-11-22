@@ -293,14 +293,17 @@
       { name: 'note', label: '备注', value: editing ? (balance.note || '') : '' },
       {
         name: 'r1Max', label: '量程 1 · Max (g)', required: true, type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].maxValueG : '',
       },
       {
         name: 'r1Div', label: '量程 1 · d (mg)', required: true, type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].divisionMg : '',
       },
       {
         name: 'r1Tol', label: '量程 1 · 容差 (%)', type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].tolerancePct : 0.05,
       },
       {
@@ -317,15 +320,18 @@
       },
       {
         name: 'r2Max', label: '量程 2 · Max (g)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].maxValueG : '',
         hint: '双量程才需要填写；单量程留空',
       },
       {
         name: 'r2Div', label: '量程 2 · d (mg)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].divisionMg : '',
       },
       {
         name: 'r2Tol', label: '量程 2 · 容差 (%)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].tolerancePct : '',
       },
       {
