@@ -258,4 +258,6 @@ def get_record(request: Request) -> tuple[int, dict]:
         "task_id": task["id"] if task else None,
         "video_started_at": record.get("videoStartedAt"),
         "time_status": record.get("timeStatus"),
+        "recognition_evidence": record.get("recognitionEvidence") or {},
+        "visual_candidates": record.get("visualCandidates") or [],
     }

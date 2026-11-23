@@ -5,6 +5,11 @@
   async function open(data, onSaved) {
     const { record, measurements } = data;
     const candidates = record.visualCandidates || [];
+    const separationLabels = {
+      first_visible_candidate: '首个可见候选，次序待核对',
+      observed_unload: '与上一候选之间观察到回零',
+      independence_not_proven: '与上一候选是否为两次称量待核对',
+    };
     const weights = ((record.snapshot || {}).weights || []).slice().sort((a, b) => b.nominal_g - a.nominal_g);
     const content = UI.el('div');
     content.append(UI.el('p', 'notice', record.status === 'confirmed'
@@ -19,7 +24,9 @@
       const select = UI.el('select');
       const blank = UI.el('option', null, '人工核对 / 录入'); blank.value = ''; select.append(blank);
       candidates.forEach((c, index) => {
-        const option = UI.el('option', null, `${c.display_value} ${c.display_unit} · ${Number(c.start).toFixed(1)}–${Number(c.end).toFixed(1)} s`);
+        const interval = `${Number(c.start).toFixed(1)}–${Number(c.end).toFixed(1)} s`;
+        const evidence = separationLabels[c.separation_evidence] || '称量次序待核对';
+        const option = UI.el('option', null, `${c.display_value} ${c.display_unit} · ${interval} · ${evidence}`);
         option.value = String(index); select.append(option);
       });
       const raw = UI.el('input'); raw.value = item.rawDisplayValue || ''; raw.style.width = '110px'; raw.setAttribute('aria-label', `第${seq}次示值`);

@@ -37,8 +37,11 @@ async function evaluate(expression) {
   return data.result.value;
 }
 async function text() { return evaluate('document.body.innerText'); }
-async function shot(name) { const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
-  writeFileSync(path.join(folder, name + '.png'), Buffer.from(result.data, 'base64')); }
+async function shot(name) {
+  await sleep(500);
+  const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  writeFileSync(path.join(folder, name + '.png'), Buffer.from(result.data, 'base64'));
+}
 async function navigate(url) { await send('Page.navigate', { url }); await eventually(() => evaluate('document.readyState === "complete"'), url); }
 async function click(label) {
   await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.getClientRects().length && !b.disabled && b.textContent.trim() === ${JSON.stringify(label)}); if (!b) throw Error('button missing or disabled'); b.click(); })()`);
@@ -62,14 +65,20 @@ try {
   });
   await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }));
   await send('Page.enable'); await send('Runtime.enable');
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.print = () => {}; // CDP 保存 PDF，避免页面自动打印与其并发' });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await login('operator');
   await evaluate(`location.hash='#/review/records/${fixture.draft}'`);
   await eventually(async () => (await text()).includes('核对 / 修正测量'), '草稿详情');
   assert((await text()).includes('低置信')); checks.push('网页低置信醒目标记'); await shot('draft-low-confidence');
+  assert((await text()).includes('片尾观察 2000.070 mg'));
+  assert((await text()).includes('语音事件与视觉候选数量不同'));
+  checks.push('识别片尾证据及事件数量告警展示');
   await click('核对 / 修正测量');
   await eventually(() => evaluate('!!document.querySelector(".modal input[aria-label=第1次示值]")'), '测量编辑器');
+  assert(await evaluate(`[...document.querySelectorAll('.modal option')].some(n => n.textContent.includes('与上一候选是否为两次称量待核对'))`));
+  checks.push('视觉候选独立性提示');
   await shot('measurement-editor');
   await evaluate(`document.querySelector('.modal textarea[name=reason]').value='浏览器逐项核对合成录像夹具'; document.querySelector('.modal input[aria-label=第1次示值]').value='200000.2000'; [...document.querySelectorAll('.modal tbody tr')][0].querySelectorAll('select')[1].value='mg'; document.querySelector('.modal form').requestSubmit();`);
   await eventually(() => evaluate('!document.querySelector(".modal")'), '保存核对');

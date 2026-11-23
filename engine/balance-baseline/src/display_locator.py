@@ -53,10 +53,13 @@ class DisplayLocator:
                     timestamp - t["last"] <= 1.5]
         def score(t):
             b = t["bbox"]
-            return math.log1p((b[2]-b[0])*(b[3]-b[1])) + min(t["hits"], 10) + min(t["changes"], 5) + min(t["unit_hits"], 5)
+            return math.log1p((b[2]-b[0])*(b[3]-b[1])) + min(t["hits"], 10 if t["unit_hits"] else self.config.get("unitless_hit_cap", 3)) + min(t["changes"], 5) + min(t["unit_hits"], 5)
         if eligible:
             best = max(eligible, key=score)
-            if self.active is None or (best is not self.active and score(best) > score(self.active) + self.config["switch_margin"]):
+            # Repetition alone must not lock onto a printed decimal label.
+            # Keep normal hysteresis once any explicit unit supported the track.
+            margin = self.config["switch_margin"] if self.active and self.active["unit_hits"] else 0
+            if self.active is None or (best is not self.active and score(best) > score(self.active) + margin):
                 self.active = best
         return self.roi(shape)
 
@@ -67,6 +70,10 @@ class DisplayLocator:
         if iou(self.active["bbox"], candidate["number_bbox"]) < self.config["association_iou"]:
             return False
         self.active["last"] = timestamp
+        if candidate.get("unit") and candidate.get("unit_recognition_source") == "current_frame_decimal_retry":
+            # A unit re-read alongside these digits supports this track even
+            # when the full-frame detector only saw a unitless integer.
+            self.active["unit_hits"] = max(self.active["unit_hits"], 1)
         self.active["bbox"] = [.7*a + .3*b for a, b in zip(self.active["bbox"], candidate["number_bbox"])]
         self.retain_extent(self.active, candidate)
         return True

@@ -361,10 +361,35 @@
     const evidence = Review.evidenceBar(record, measurements);
     const videoEl = evidence.querySelector('video');
     evidenceCard.append(evidence);
+    const recognition = record.recognitionEvidence || {};
+    const tail = recognition.unconfirmed_tail;
+    if (tail) {
+      const unit = tail.display_unit || '单位待核对';
+      evidenceCard.append(UI.el('p', 'notice is-warn',
+        `片尾观察 ${tail.display_value} ${unit}，稳定证据不足，请核对原录像。`));
+      if (videoEl && Number.isFinite(tail.timestamp)) {
+        evidenceCard.append(UI.button('定位片尾观察', {
+          onClick: () => { videoEl.currentTime = tail.timestamp; },
+        }));
+      }
+    }
     support.append(evidenceCard);
 
     /* ── 测量与判定 ───────────────────────────────────────────── */
     const measureCard = UI.card('测量与判定');
+    if (recognition.recognition_mode === 'visual_candidates') {
+      measureCard.append(UI.el('p', 'notice is-warn',
+        `无称量语音事件，已保留 ${(record.visualCandidates || []).length} 个视觉稳定候选，请逐次核对砝码组和称量次序。`));
+    }
+    const recognitionWarnings = {
+      speech_visual_evidence_count_mismatch: '语音事件与视觉候选数量不同，请核对每次称量的关联。',
+      visual_candidate_independence_not_proven: '部分视觉候选的独立称量次数尚未证实，请结合录像核对。',
+    };
+    (recognition.warnings || []).forEach((warning) => {
+      if (recognitionWarnings[warning]) {
+        measureCard.append(UI.el('p', 'notice is-warn', recognitionWarnings[warning]));
+      }
+    });
     measureCard.append(Review.measurementTable(groups, videoEl));
     workspace.append(measureCard, support);
     root.append(workspace);

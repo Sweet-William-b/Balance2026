@@ -533,6 +533,11 @@ def create_from_run(
             "balance": balance, "weightSet": weight_set,
             "operator": {"id": actor["id"], "name": actor.get("display_name") or actor.get("name") or actor.get("login_name")},
             "department": department,
+            "recognition": {
+                "recognition_mode": result.get("recognition_mode"),
+                "warnings": result.get("warnings") or [],
+                "unconfirmed_tail": result.get("unconfirmed_tail"),
+            },
         }, result.get("visual_candidates") or [])
         evidence.capture_originals(db, verification_id)
         vmodel.insert_snapshot(
@@ -1346,6 +1351,7 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
         "id": record["id"],
         "frozenContext": frozen,
         "visualCandidates": json.loads(record.get("visual_candidates") or "[]"),
+        "recognitionEvidence": frozen.get("recognition") or {},
         "pdfs": evidence.pdfs(db, record_id),
         "revisions": [{"versionNo": r["version_no"], "createdAt": r["created_at"]}
                       for r in evidence.revisions(db, record_id)],

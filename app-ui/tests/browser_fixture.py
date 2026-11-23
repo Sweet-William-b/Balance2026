@@ -26,7 +26,17 @@ confirmed = case.confirm(case.create(print_result))
 second = service.create_from_run(db, actor=case.op, result=case.result(), weight_set_id=case.ws["id"],
     video_start_time="2026-11-11T10:00:00+08:00")
 case.confirm(second)
-draft = case.create(case.result(.1))
+draft_result = case.result(.1)
+draft_result.update(
+    recognition_mode="speech_events",
+    warnings=["speech_visual_evidence_count_mismatch"],
+    unconfirmed_tail={"display_value": "2000.070", "display_unit": "mg", "timestamp": 43.5,
+                      "status": "insufficient_stable_evidence", "needs_review": True},
+    visual_candidates=[{"candidate_id": "visual-1", "display_value": "200.0000",
+                        "display_unit": "g", "measured_value": 200, "start": 10, "end": 15,
+                        "separation_evidence": "independence_not_proven"}],
+)
+draft = case.create(draft_result)
 case.conditions(draft["record"]["id"])
 info = {"confirmed": confirmed["record"]["id"], "draft": draft["record"]["id"], "balance": case.balance["id"]}
 silent_path = APP / ".cache/acceptance-real-videos/case-4/result.json"
