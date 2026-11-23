@@ -38,6 +38,15 @@ def require_conditions(extra, measurements=(), *, complete=True):
         raise ValidationError("存在异常或测量超差，必须填写异常现象及处置/报修说明")
 
 
+def tail_measurement_candidate(context):
+    tail = (context.get("recognition") or {}).get("unconfirmed_tail") or {}
+    if (tail.get("display_unit") in ("g", "mg") or not tail.get("display_value")
+            or tail.get("timestamp") is None):
+        return None
+    return {**tail, "candidate_id": "unconfirmed-tail", "source": "unconfirmed_tail",
+            "display_reading_timestamp": tail["timestamp"]}
+
+
 def validate_record(db, record):
     rows = vm.measurements_of(db, record["id"])
     snapshot = vm.snapshot_of(db, record["id"])
@@ -96,15 +105,19 @@ def clean_edits(db, record, edits, actor, reason):
             raise ValidationError("缺少该测量的冻结砝码配置")
         display = str(edit.get("rawDisplayValue", (old or {}).get("raw_display_value", ""))).strip()
         unit = edit.get("rawDisplayUnit", (old or {}).get("raw_display_unit"))
-        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", display) or len(display) > 32 or unit not in ("g", "mg"):
-            raise ValidationError("示值必须为有限十进制数，单位仅允许 g/mg")
+        if not display:
+            raise ValidationError(f"第 {seq} 次缺少示值，请回看录像后补录")
+        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", display) or len(display) > 32:
+            raise ValidationError(f"第 {seq} 次示值须为有限十进制数")
+        if unit not in ("g", "mg"):
+            raise ValidationError(f"第 {seq} 次单位待核对，请回看原画面并选择 g 或 mg")
         try:
             value = Decimal(display) / (1000 if unit == "mg" else 1)
             offset = Decimal(str(edit.get("videoOffsetSec", (old or {}).get("video_offset_sec"))))
             if not offset.is_finite() or offset < 0 or offset > 86400:
                 raise ValueError()
         except (ValueError, TypeError, InvalidOperation):
-            raise ValidationError("视频时间位置必须为 0 至 86400 秒")
+            raise ValidationError(f"第 {seq} 次视频位置须为 0 至 86400 秒，请定位原画面")
         measured = edit.get("measuredAt", (old or {}).get("measured_at"))
         try:
             if record.get("video_started_at"):
@@ -117,7 +130,7 @@ def clean_edits(db, record, edits, actor, reason):
             else:
                 raise ValueError()
         except (ValueError, TypeError, OverflowError):
-            raise ValidationError("测量时间须完整且与视频起点及时间位置一致")
+            raise ValidationError(f"第 {seq} 次测量时间须完整且与视频起点及时间位置一致")
         fields = dict(raw_display_value=display, raw_display_unit=unit,
                       decimal_places=len(display.split(".")[1]) if "." in display else 0,
                       normalized_g=float(value), measured_at=measured, video_offset_sec=float(offset),
@@ -133,7 +146,10 @@ def clean_edits(db, record, edits, actor, reason):
                               "measured_at": measured, "video_offset_sec": float(offset)}.items())))
         if edit.get("candidateId"):
             candidates = json.loads(record.get("visual_candidates") or "[]")
-            candidate = next((c for c in candidates if c["candidate_id"] == edit["candidateId"]), None)
+            if edit["candidateId"] == "unconfirmed-tail":
+                candidate = tail_measurement_candidate(json.loads(record.get("frozen_context") or "{}"))
+            else:
+                candidate = next((c for c in candidates if c["candidate_id"] == edit["candidateId"]), None)
             if not candidate:
                 raise ValidationError("视觉候选不存在，请刷新后核对")
             fields["_candidate"] = candidate

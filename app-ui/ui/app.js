@@ -1346,16 +1346,19 @@ async function syncTaskRecord(recordId) {
   if (el.recordRemark) {
     el.recordRemark.value = (detail.remark || '').trim() || '无';
   }
-  STATE.recordReady = detail.overall_result !== null
+  const measurementsReady = detail.overall_result !== null
     && adapted.matched === adapted.total
     && !(detail.measurements || []).some(item => item.needs_review);
+  STATE.recordReady = measurementsReady && !detail.operator_verification_required;
   STATE.recordSubmitted = detail.record_status !== 'draft';
   if (el.recordHint) {
     el.recordHint.textContent = `记录 ${detail.record_no}`
       + ` · ${RECORD_STATUS_LABEL[detail.record_status] || detail.record_status}`
-      + (STATE.recordReady ? '' : ' · 识别不完整，需人工核对');
+      + (measurementsReady ? '' : ' · 测量待补齐或核对')
+      + (detail.operator_verification_required ? ' · 请先人工核验人员' : '');
     const open = document.createElement('button'); open.type = 'button'; open.className = 'btn btn-ghost';
-    open.textContent = '核对测量 / 填写使用前条件';
+    open.textContent = detail.operator_verification_required
+      ? '打开详情核验人员' : '核对测量 / 填写使用前条件';
     open.addEventListener('click', () => openRecord(detail.record_id));
     el.recordHint.append(document.createTextNode('　'), open);
   }

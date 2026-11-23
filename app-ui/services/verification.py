@@ -16,6 +16,7 @@ import json
 import re
 
 from db import SQLiteDatabase, date_only, new_id, now_iso
+from models import accounts as accounts_model
 from models import balance as balance_model
 from models import corrections as correction_model
 from models import tasks as task_model
@@ -1011,6 +1012,44 @@ def update_record_remark(
     return get_record(db, record_id, actor=actor)
 
 
+def verify_operator_manually(db, *, actor, record_id, operator_id, reason,
+                             expected_version, client_ip=None):
+    with db.transaction():
+        record = vmodel.find(db, record_id)
+        if not record:
+            raise NotFoundError("记录不存在")
+        _require_owner(actor or {}, record)
+        if (actor or {}).get("role") != "operator":
+            raise ForbiddenError("仅记录所属校验人员可补做人员核验")
+        if (record["status"] not in ("draft", "rejected") or
+                record.get("operator_identity_status") != "unverified" or vmodel.operator_identity_review(db, record_id)):
+            raise ConflictError("当前记录无需人工人员核验，请刷新")
+        if type(expected_version) is not int or expected_version != record["version_no"]:
+            raise ConflictError("记录已更新，请刷新后重新核验")
+        reason = str(reason or "").strip()
+        if not reason or reason == "无":
+            raise ValidationError("请填写人员核验依据")
+        person = accounts_model.find_by_id(db, operator_id) if isinstance(operator_id, str) else None
+        if not person or person["status"] != "active" or person["role"] != "operator" or not person["employee_no"]:
+            raise ValidationError("请选择已启用且已配置编号的校验人员")
+        if person["id"] != actor["id"]:
+            raise ConflictError("所选人员与登录人员不一致，请由实际校验人员登录并重新导入录像")
+        at = now_iso()
+        review = {"operatorId": person["id"], "operatorName": person["display_name"],
+                  "employeeNo": person["employee_no"], "reviewedBy": actor["id"],
+                  "reviewedAt": at, "reason": reason}
+        if not evidence.claim_version(db, record_id, expected_version, record["status"]):
+            raise ConflictError("记录已更新，请刷新后重新核验")
+        vmodel.insert_version(db, version_id=new_id(), verification_id=record_id,
+                              version_no=expected_version + 1, change_type="edit", changed_at=at,
+                              changed_by=actor["id"], reason=reason, before_value=vmodel.OPERATOR_IDENTITY_UNVERIFIED,
+                              after_value=json.dumps(review, ensure_ascii=False))
+        audit.record(db, action="correct", actor=actor, target_type="verification",
+                     target_id=record_id, after=review, detail=f"人工核验人员：{reason}",
+                     client_ip=client_ip)
+    return get_record(db, record_id, actor=actor)
+
+
 def submit_record(
     db: SQLiteDatabase,
     *,
@@ -1026,6 +1065,9 @@ def submit_record(
         raise ConflictError(
             f"当前状态（{STATUS_LABELS.get(record['status'], record['status'])}）"
             "不能提交复核")
+    if (record.get("operator_identity_status") == "unverified" and
+            not vmodel.operator_identity_review(db, record_id)):
+        raise ConflictError("视频人员未核验，请先在记录详情中完成人工人员核验")
 
     measurements = vmodel.measurements_of(db, record_id)
     if len(measurements) != GROUPS_REQUIRED * REPEATS_REQUIRED:
@@ -1402,6 +1444,9 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
         measurements.extend(_visual_prefill(record, candidates, snapshot_weights, measurements))
         measurements.sort(key=lambda item: item["seq"])
     versions = vmodel.versions_of(db, record_id)
+    identity_review = None
+    if record.get("operator_identity_status") == "unverified":
+        identity_review = json.loads(vmodel.operator_identity_review(db, record_id) or "null")
     for version in versions:
         version["changeLabel"] = CHANGE_LABELS.get(version["change_type"],
                                                    version["change_type"])
@@ -1425,6 +1470,7 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
         "id": record["id"],
         "frozenContext": frozen,
         "visualCandidates": candidates,
+        "tailMeasurementCandidate": measurement_review.tail_measurement_candidate(frozen),
         "recognitionEvidence": frozen.get("recognition") or {},
         "pdfs": evidence.pdfs(db, record_id),
         "revisions": [{"versionNo": r["version_no"], "createdAt": r["created_at"]}
@@ -1441,6 +1487,14 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
                                          record["overall_result"] or "待判定"),
         "releaseStatus": record["release_status"],
         "operatorIdentityStatus": record.get("operator_identity_status"),
+        "operatorIdentityReview": identity_review,
+        "operatorIdentityOptions": [
+            {"id": user["id"], "name": user["display_name"], "employeeNo": user["employee_no"]}
+            for user in accounts_model.list_users(db)
+            if user["role"] == "operator" and user["status"] == "active" and user["employee_no"]
+        ] if (record.get("operator_identity_status") == "unverified"
+              and not identity_review and record["status"] in ("draft", "rejected")
+              and (actor or {}).get("role") == "operator" and actor["id"] == record["operator_id"]) else [],
         "videoOperatorNo": record.get("video_operator_no"),
         "template": template_service.template_for_record(db, record),
         "extra": {

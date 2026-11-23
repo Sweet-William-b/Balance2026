@@ -368,6 +368,17 @@ def insert_version(
     return version_id
 
 
+OPERATOR_IDENTITY_UNVERIFIED = "人员未核验"
+
+
+def operator_identity_review(db: SQLiteDatabase, verification_id: str) -> str | None:
+    return db.scalar(
+        "SELECT after_value FROM verification_version WHERE verification_id = ? "
+        "AND change_type = 'edit' AND before_value = ? ORDER BY version_no DESC LIMIT 1",
+        (verification_id, OPERATOR_IDENTITY_UNVERIFIED),
+    )
+
+
 def versions_of(db: SQLiteDatabase, verification_id: str) -> list[dict]:
     return db.query(
         "SELECT * FROM verification_version WHERE verification_id = ? "

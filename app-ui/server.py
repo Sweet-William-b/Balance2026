@@ -224,13 +224,14 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def send_print_error(self, status: int, message: str) -> None:
+    def send_print_error(self, status: int, message: str, *, retry: bool = False) -> None:
         from html import escape
+        retry_link = "<p><a href=''>重新生成打印页</a></p>" if retry else ""
         self.send_html(
             "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
             "<title>无法导出</title></head><body style='font-family:sans-serif;"
             "padding:40px;color:#000'><h1 style='font-size:20px'>无法导出</h1>"
-            f"<p>{escape(message)}</p></body></html>", status=status)
+            f"<p>{escape(message)}</p>{retry_link}</body></html>", status=status)
 
     def handle_print_record(self) -> None:
         parsed = urlparse(self.path)
@@ -251,7 +252,8 @@ class Handler(SimpleHTTPRequestHandler):
                 getattr(exc, "http_status", 400), exc.message)
         except Exception:                       # noqa: BLE001
             traceback.print_exc()
-            return self.send_print_error(500, "生成打印页失败")
+            return self.send_print_error(500, "生成打印页失败。恢复后可重新生成；失败原因可在审计日志中查看。",
+                                         retry=True)
 
     # ------------------------------------------------------------------ #
     # 原始视频流

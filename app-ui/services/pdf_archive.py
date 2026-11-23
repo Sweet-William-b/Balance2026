@@ -7,10 +7,15 @@ from pathlib import Path
 from db import new_id
 from models import evidence
 from . import audit
-from .errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from .errors import ConflictError, ForbiddenError, NotFoundError, ServiceError, ValidationError
 
 MAX_PDF_BYTES = 20 * 1024 * 1024
 _pdf_lock = threading.Lock()
+
+
+class ArchiveWriteError(ServiceError):
+    http_status = 500
+    code = "pdf_archive_write_failed"
 
 
 def _validate_pages(content):
@@ -34,6 +39,7 @@ def _validate_pages(content):
 
 
 def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
+    from models import verification as vm
     from .verification import get_record
     path = None
     try:
@@ -53,16 +59,20 @@ def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
             raise ValidationError("请上传完整 PDF 文件（最大 20 MB）")
         _validate_pages(content)
         digest = hashlib.sha256(content).hexdigest()
-        for item in evidence.pdfs(db, record_id):
-            if item["version_no"] == version and item["sha256"] == digest:
-                return item
-        file_id = new_id()
-        folder = db.path.parent / "files" / "pdf"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{file_id}.pdf"
-        with path.open("xb") as target:
-            target.write(content)
         with db.transaction():
+            current = vm.find(db, record_id)
+            if not current or current["status"] != "confirmed" or current["version_no"] != version:
+                raise ConflictError("记录状态或版本已变化，请重新导出当前正式版本")
+            for item in evidence.pdfs(db, record_id):
+                if item["version_no"] == version and item["sha256"] == digest:
+                    return item
+            file_id = new_id()
+            folder = db.path.parent / "files" / "pdf"
+            folder.mkdir(parents=True, exist_ok=True)
+            destination = folder / f"{file_id}.pdf"
+            with destination.open("xb") as target:
+                path = destination
+                target.write(content)
             evidence.save_revision(db, record_id, version, data)
             evidence.attach_pdf(db, file_id, record_id, version, path.resolve(), len(content), digest)
             audit.record(db, action="export", actor=actor, target_type="verification", target_id=record_id,
@@ -70,10 +80,16 @@ def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
                          detail="正式 PDF 已归档", client_ip=client_ip)
         return {"id": file_id, "version_no": version, "sha256": digest, "size_bytes": len(content)}
     except Exception as exc:
-        if path and path.is_file():
-            path.unlink()
+        detail = f"PDF 归档失败：{str(exc)[:300]}"
+        if path:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                detail += f"；临时文件清理失败：{str(cleanup_error)[:150]}"
         audit.record(db, action="export", result="failed", actor=actor, target_type="verification",
-                     target_id=record_id, detail=f"PDF 归档失败：{str(exc)[:300]}", client_ip=client_ip)
+                     target_id=record_id, after={"version": version}, detail=detail, client_ip=client_ip)
+        if isinstance(exc, OSError):
+            raise ArchiveWriteError("PDF 无法写入归档目录，请恢复目录写入权限或磁盘空间后重试") from exc
         raise
 
 
