@@ -28,6 +28,7 @@ PACKAGING_FILES = ('Start-Web.cmd', 'Start-LAN.cmd', 'tools/release_common.py',
                    'tools/build_offline_release.py', 'tools/verify_offline_release.py',
                    'tools/test_offline_packaging.py',
                    'engine/balance-baseline/src/cpu_affinity.py',
+                   'engine/balance-baseline/src/screen_tracker.py',
                    'engine/balance-baseline/src/image_io.py',
                    'engine/balance-baseline/tests/test_image_io.py',
                    'docs/offline-deployment.md')

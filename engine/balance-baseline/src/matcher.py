@@ -57,6 +57,84 @@ def unmatched_diagnostics(readings, lower, upper, event, config, stability_confi
                                                    if r.get("stability_reset_reason")})}}
 
 
+def audio_retry_indices(events, measurements, config):
+    """Select events with a unique but substantially different visual weight."""
+    threshold = config["max_relative_weight_difference"] / 2
+    targets = {}
+    for index, row in enumerate(measurements):
+        event = events[index]
+        if not 0 < event["end_timestamp"] - event["timestamp"] <= 8:
+            continue
+        if row["status"] == "matched":
+            choices = row["match_candidates"]
+        elif row["reason"] == "no_weight_compatible_stable_interval_near_event":
+            choices = row["rejected_candidates"]
+        else:
+            continue
+        if len(choices) != 1:
+            continue
+        weight = event["standard_value_g"]
+        if weight > 0 and abs(choices[0]["value_g"] - weight) > threshold * weight:
+            targets[index] = choices[0]["segment_index"]
+    return targets
+
+
+def accept_audio_retries(events, measurements, alternatives, stable_segments, config, readings, stability_config):
+    """Accept an isolated re-transcript only if it resolves a unique visual match."""
+    targets = audio_retry_indices(events, measurements, config)
+    events = list(events)
+    for index, alternative in alternatives.items():
+        original = events[index]
+        if (index not in targets or alternative["standard_value_g"] <= 0
+                or alternative["standard_value_g"] == original["standard_value_g"]
+                or alternative["measurement_index"] != original["measurement_index"]
+                or alternative["standard_unit"] != original["standard_unit"]
+                or abs(alternative["timestamp"] - original["timestamp"]) > 2.5
+                or (index and alternative["timestamp"] <= events[index - 1]["timestamp"])
+                or (index + 1 < len(events) and alternative["timestamp"] >= events[index + 1]["timestamp"])):
+            continue
+        trial_events = events.copy()
+        trial_events[index] = {**alternative, "asr_retry": {"original_event": original}}
+        trial = match_events(trial_events, stable_segments, config, readings, stability_config)
+        selected = trial[index]
+        if (selected["status"] != "matched" or len(selected["match_candidates"]) != 1
+                or selected["match_candidates"][0]["segment_index"] != targets[index]
+                or abs(selected["measured_value"] - alternative["standard_value_g"])
+                > alternative["standard_value_g"] * config["max_relative_weight_difference"] / 2):
+            continue
+        fields = ("status", "display_reading_timestamp", "display_value", "display_unit", "measured_value")
+        if any(any(old[key] != new[key] for key in fields)
+               for i, (old, new) in enumerate(zip(measurements, trial)) if i != index):
+            continue
+        events, measurements = trial_events, trial
+    return events, measurements
+
+
+def flag_unresolved_audio_conflicts(events, measurements, stable_segments, config):
+    """Expose the screen evidence while withholding an uncertain formal association."""
+    for index, segment_index in audio_retry_indices(events, measurements, config).items():
+        segment = stable_segments[segment_index]
+        row = measurements[index]
+        row["screen_review"] = {
+            "source_segment_index": segment_index,
+            "display_value": segment.get("display_value"),
+            "display_unit": segment.get("unit"),
+            "display_decimal_places": segment.get("display_decimal_places"),
+            "display_reading_timestamp": segment.get("display_reading_timestamp"),
+            "measured_value_g": segment["value_g"],
+            "display_raw_ocr": segment.get("display_raw_ocr"),
+        }
+        if row["status"] == "matched":
+            row.update(status="unmatched", reason="no_weight_compatible_stable_interval_near_event",
+                       measured_value=None, display_value=None, display_unit=None,
+                       display_decimal_places=None, confidence=None, match_relation=None,
+                       display_reading_timestamp=None, display_raw_ocr=None, display_corrected_ocr=None)
+        evidence = row["screen_review"]
+        row["reason_message"] = (
+            f"屏显 {evidence['display_value']} {evidence['display_unit']}，"
+            "与语音标准重量量级不符，屏显证据待核对。")
+
+
 def match_events(events, stable_segments, config, readings=None, stability_config=None):
     measurements, used = [], set()
     for i, event in enumerate(events):

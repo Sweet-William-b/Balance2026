@@ -25,7 +25,9 @@
       const blank = UI.el('option', null, '人工核对 / 录入'); blank.value = ''; select.append(blank);
       candidates.forEach((c, index) => {
         const interval = `${Number(c.start).toFixed(1)}–${Number(c.end).toFixed(1)} s`;
-        const evidence = separationLabels[c.separation_evidence] || '称量次序待核对';
+        const evidence = c.possible_continuation
+          ? '与上一候选之间仍读到相近示值，可能是同一次称量'
+          : separationLabels[c.separation_evidence] || '称量次序待核对';
         const option = UI.el('option', null, `${c.display_value} ${c.display_unit} · ${interval} · ${evidence}`);
         option.value = String(index); select.append(option);
       });
