@@ -11,6 +11,8 @@ ocr:
   recognition_model: PP-OCRv5_mobile_rec
   roi_recognition_model: en_PP-OCRv3_mobile_rec
   cpu_threads: 4
+  # Restrict only the OCR process on supported Windows hybrid CPUs.
+  prefer_performance_cores: true
   enable_mkldnn: true
   min_confidence: 0.5
   unit_min_confidence: 0.3
@@ -18,6 +20,8 @@ ocr:
   # Large integer-shaped LCD proposals may hide decimal points at full-frame scale.
   # Tight/native crops and current-pixel retries never insert decimal points/units.
   compact_display_recovery: true
+  # Re-read faint decimal points in difficult compact LCD footage on CPU.
+  compact_decimal_retry: true
   integer_proposal_min_digits: 4
   compact_display_min_height: 24
   compact_max_short_side: 400

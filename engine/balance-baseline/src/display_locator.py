@@ -70,6 +70,10 @@ class DisplayLocator:
         if iou(self.active["bbox"], candidate["number_bbox"]) < self.config["association_iou"]:
             return False
         self.active["last"] = timestamp
+        if candidate.get("unit") and candidate.get("unit_recognition_source") == "current_frame_decimal_retry":
+            # A unit re-read alongside these digits supports this track even
+            # when the full-frame detector only saw a unitless integer.
+            self.active["unit_hits"] = max(self.active["unit_hits"], 1)
         self.active["bbox"] = [.7*a + .3*b for a, b in zip(self.active["bbox"], candidate["number_bbox"])]
         self.retain_extent(self.active, candidate)
         return True

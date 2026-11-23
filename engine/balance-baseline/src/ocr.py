@@ -3,7 +3,7 @@ import time
 from paddleocr import PaddleOCR
 from paddlex.inference.pipelines.components import CropByPolys
 from .reading_parser import candidates, parse_reading
-from .digit_geometry import complete_numeric_polygon
+from .digit_geometry import complete_numeric_polygon, decimal_retry_crops
 
 
 class OCR:
@@ -79,6 +79,47 @@ class OCR:
                 item.update(text="", numeric_crop_incomplete=True,
                             expanded_ocr_text=result["rec_text"])
         return items
+
+    def recover_spaced_decimal(self, frame, roi, scale, reading, polygon):
+        """Re-read faint ink between digit bodies and the adjacent unit on this frame."""
+        import cv2
+        digits = reading["display_value"].lstrip("+-")
+        crops = decimal_retry_crops(frame, roi, scale, reading["number_bbox"], polygon, len(digits))
+        if crops is None:
+            return None
+        enhanced, thickened, joint, scores = crops
+        started = time.perf_counter()
+        first, second, context = self.engine.paddlex_pipeline.text_rec_model([
+            cv2.cvtColor(enhanced, cv2.COLOR_GRAY2BGR), cv2.cvtColor(thickened, cv2.COLOR_GRAY2BGR), joint])
+        self.calls += 1
+        self.recognition_calls += 1
+        self.seconds += time.perf_counter() - started
+        confirmed = []
+        for answer in (first, second):
+            parsed = parse_reading(answer["rec_text"])
+            if not parsed or parsed["unit"] or answer["rec_score"] < self.config["min_confidence"]:
+                continue
+            value = parsed["display_value"]
+            if (value.replace(".", "") != reading["display_value"]
+                    or value.lstrip("+-").find(".") != scores.index(max(scores)) + 1):
+                return None
+            confirmed.append(answer)
+        if not confirmed:
+            return None
+        number = max(confirmed, key=lambda answer: answer["rec_score"])
+        joint_reading = parse_reading(context["rec_text"])
+        unit = reading.get("unit")
+        if (joint_reading and joint_reading["unit"] and context["rec_score"] >= self.config["min_confidence"]
+                and joint_reading["display_value"].replace(".", "") == reading["display_value"]):
+            if unit and unit != joint_reading["unit"]:
+                return None
+            unit = joint_reading["unit"]
+        return {**reading, **parse_reading(number["rec_text"], unit),
+                "confidence": float(min(number["rec_score"], reading["confidence"])),
+                "unit_recognition_source": "current_frame_decimal_retry",
+                "numeric_retry_texts": [first["rec_text"], second["rec_text"]],
+                "context_ocr": context["rec_text"], "context_confidence": float(context["rec_score"]),
+                "decimal_blob_scores": scores}
 
     def read_unit_regions(self, image, items, timestamp, roi, scale, track_id):
         # Carry only geometry. Recognize the unit again from this frame, without

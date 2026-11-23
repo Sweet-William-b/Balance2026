@@ -3,7 +3,7 @@ import re
 from decimal import Decimal
 
 NUMBER = r"[+-]?[0-9OIl]+(?:[.,][0-9OIl]+)?"
-READING = re.compile(rf"^\s*({NUMBER})\s*((?i:mg|g))?\s*$")
+READING = re.compile(rf"^\s*({NUMBER})\s*((?i:m\s*g|g))?\s*$")
 
 
 def parse_reading(text, unit=None, allow_integer=False):
@@ -17,7 +17,9 @@ def parse_reading(text, unit=None, allow_integer=False):
         return None
     corrected = token.translate(str.maketrans({"O": "0", "I": "1", "l": "1"})).replace(",", ".")
     value = float(corrected)
-    final_unit = (explicit_unit or unit or "").lower() or None
+    # The LCD can space the two unit glyphs apart within one OCR text box.
+    final_unit = ("".join(explicit_unit.split()).lower() if explicit_unit
+                  else (unit or "").lower() or None)
     if final_unit not in (None, "g", "mg"):
         return None
     decimals = len(corrected.split(".")[1]) if "." in corrected else 0

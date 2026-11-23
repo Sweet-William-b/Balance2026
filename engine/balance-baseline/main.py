@@ -1,6 +1,7 @@
 """MP4 -> automatic display ROI + robust plateaus + timed speech events."""
 import argparse
 import csv
+from contextlib import ExitStack
 from src.json_utils import dumps as json_dumps
 import math
 import os
@@ -82,12 +83,26 @@ def prepare_device(device):
 
 
 def run(args):
+    with ExitStack() as resources:
+        return run_recognition(args, resources)
+
+
+def run_recognition(args, resources):
     wall_started = time.perf_counter()
     progress(f"开始处理：{args.video.name}；设备：{args.device}。正在加载识别依赖……")
     prepare_device(args.device)
+    import yaml
+    config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    affinity = resources.enter_context(ExitStack())
+    performance_cpu_count = 0
+    if (args.device == "cpu" and config["ocr"].get("prefer_performance_cores", False)
+            and not config["asr"].get("parallel_with_vision", False)):
+        from src.cpu_affinity import prefer_performance_cores
+        performance_cpu_count = affinity.enter_context(prefer_performance_cores(config["ocr"]["cpu_threads"]))
+        if performance_cpu_count:
+            progress(f"视觉识别使用 Windows 性能核，共 {performance_cpu_count} 个逻辑处理器。")
     import cv2
     import numpy as np
-    import yaml
     from src.video import metadata, sample_frames, extract_audio
     from src.ocr import OCR
     from src.image_io import write_image
@@ -101,7 +116,6 @@ def run(args):
     from src.time_origin import resolve_time_origin, annotate_times
 
     started = time.perf_counter()
-    config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     config["ocr"].setdefault("compact_max_short_side", 400)
     fps, global_fps = config["video"]["sample_fps"], config["video"]["global_fps"]
     if not (0 < global_fps <= fps):
@@ -310,8 +324,19 @@ def run(args):
                     selected = None
                 if (compact_display and selected and "." not in selected["corrected_ocr"]
                         and len(selected["display_value"].lstrip("+-")) >= ocfg.get("integer_proposal_min_digits", 4) and selected["value"] != 0):
-                    debug["rejected_ambiguous_integer"] = selected
+                    original = selected
                     selected = None
+                    if args.device == "cpu" and ocfg.get("compact_decimal_retry", False):
+                        polygon = next((item.get("polygon") for item in local
+                                        if item["bbox"] == original["number_bbox"]), None)
+                        before = roi_ocr.recognition_calls
+                        selected = roi_ocr.recover_spaced_decimal(frame, roi, scale, original, polygon)
+                        roi_calls += roi_ocr.recognition_calls - before
+                    if selected is None:
+                        debug["rejected_ambiguous_integer"] = original
+                    else:
+                        debug["decimal_retry"] = {"original": original, "recovered": selected}
+                        variant = "gap_contrast"
                 if selected:
                     def to_global(box):
                         return [box[0]/scale+x1, box[1]/scale+y1, box[2]/scale+x1, box[3]/scale+y1]
@@ -379,6 +404,7 @@ def run(args):
                          f"稳定区间 {len(detector.segments)} | 示值 {row['display_value']} {row['unit']}")
                 last_progress = now
     visual_seconds = time.perf_counter() - visual_started
+    affinity.close()
     progress(f"[3/5] 画面处理完成，耗时 {visual_seconds:.1f} 秒，接下来处理语音。")
     segments, asr_info, asr_seconds = [], {}, 0.0
     if not args.skip_asr and meta["has_audio"]:
@@ -448,7 +474,8 @@ def run(args):
     for filename, data in (("asr_segments.json", segments), ("events.json", events),
                            ("stable_segments.json", detector.segments), ("identity_candidates.json", ids.evidence)):
         write_json(out / filename, data)
-    metrics = {"device": args.device, "video": str(args.video.resolve()), "video_metadata": meta,
+    metrics = {"device": args.device, "ocr_performance_cpu_count": performance_cpu_count,
+               "video": str(args.video.resolve()), "video_metadata": meta,
                "max_seconds": args.max_seconds, "sampled_frames": len(rows),
                "global_ocr_calls": global_calls, "roi_ocr_calls": roi_calls, "total_ocr_calls": ocr.calls + roi_ocr.calls,
                "text_detection_calls": ocr.detection_calls + roi_ocr.detection_calls,
