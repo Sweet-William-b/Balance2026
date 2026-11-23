@@ -14,6 +14,7 @@ folder.mkdir(parents=True, exist_ok=True)
 db = connect(folder / "balance.db")
 bootstrap(db)
 seed_database(db)
+db.execute("UPDATE balance SET department='浏览器合成测试' WHERE department IS NULL OR trim(department)=''")
 case = AcceptanceTests()
 case.db = db
 case.op = db.query_one("SELECT * FROM user_account WHERE login_name='operator'")
@@ -38,7 +39,20 @@ draft_result.update(
 )
 draft = case.create(draft_result)
 case.conditions(draft["record"]["id"])
-info = {"confirmed": confirmed["record"]["id"], "draft": draft["record"]["id"], "balance": case.balance["id"]}
+pending = case.create()
+case.conditions(pending["record"]["id"])
+pending = service.submit_record(db, actor=case.op, record_id=pending["record"]["id"])
+prefill_candidates = [{"candidate_id": f"prefill-{index}", "display_value": item["display_value"],
+    "display_unit": item["display_unit"], "measured_value": item["measured_value"],
+    "display_reading_timestamp": item["display_reading_timestamp"],
+    "start": item["display_reading_timestamp"] - 3, "end": item["display_reading_timestamp"] + 2,
+    "separation_evidence": "independence_not_proven"}
+    for index, item in enumerate(case.result()["measurements"], 1)]
+prefill = service.create_from_run(db, actor=case.op, balance_id=case.balance["id"],
+    weight_set_id=case.ws["id"], video_start_time="2026-11-10T10:00:00+08:00", allow_incomplete=True,
+    result={"measurements": [], "recognition_mode": "visual_candidates", "visual_candidates": prefill_candidates})
+info = {"confirmed": confirmed["record"]["id"], "draft": draft["record"]["id"],
+        "pending": pending["record"]["id"], "prefill": prefill["record"]["id"], "balance": case.balance["id"]}
 silent_path = APP / ".cache/acceptance-real-videos/case-4/result.json"
 if silent_path.is_file():
     silent_result = json.loads(silent_path.read_text(encoding="utf-8"))

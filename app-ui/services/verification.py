@@ -10,9 +10,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 import json
+import re
 
 from db import SQLiteDatabase, date_only, new_id, now_iso
 from models import balance as balance_model
@@ -31,6 +32,8 @@ from .security import has_permission
 
 #: 默认容差（±%）。记录里以 ``config_snapshot.tolerance_pct`` 为准。
 DEFAULT_TOLERANCE_PCT = Decimal("0.05")
+# 自动预填的候选归组范围为 5%，独立于合格判定容差。
+VISUAL_PREFILL_MAX_RELATIVE_DIFFERENCE = Decimal("0.05")
 
 #: 允许的重复次数（BR-01）
 GROUPS_REQUIRED = 3
@@ -1292,6 +1295,72 @@ def _measurement_dict(row: dict) -> dict:
     }
 
 
+def _visual_prefill(record, candidates, weights, measurements):
+    """按冻结砝码预填草稿视图，待人工保存时再生成测量明细。"""
+    if record["status"] not in ("draft", "rejected") or len(weights) != 3:
+        return []
+    weights = sorted(weights, key=lambda weight: weight["nominal_g"], reverse=True)
+    occupied = {item["seq"] for item in measurements}
+    used_times = {Decimal(str(item["videoOffsetSec"])) for item in measurements
+                  if item.get("videoOffsetSec") is not None}
+    used_candidates = {((item.get("original") or {}).get("candidate") or {}).get("candidate_id")
+                       for item in measurements}
+    valid = []
+    for candidate in candidates:
+        if candidate.get("display_unit") not in ("g", "mg") or not candidate.get("candidate_id"):
+            continue
+        display = str(candidate.get("display_value", ""))
+        if len(display) > 32 or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", display):
+            continue
+        try:
+            value = Decimal(str(candidate.get("display_value")))
+            offset = Decimal(str(candidate.get("display_reading_timestamp")))
+            if candidate["display_unit"] == "mg":
+                value /= 1000
+            if not value.is_finite() or not offset.is_finite() or not 0 <= offset <= 86400:
+                continue
+        except (InvalidOperation, ValueError, TypeError):
+            continue
+        valid.append((offset, value, candidate))
+    rows = []
+    for offset, value, candidate in sorted(valid, key=lambda entry: entry[0]):
+        if offset in used_times or candidate["candidate_id"] in used_candidates:
+            continue
+        distances = [(abs(value - Decimal(str(weight["nominal_g"]))) / Decimal(str(weight["nominal_g"])), index)
+                     for index, weight in enumerate(weights)]
+        distance, group = min(distances)
+        # 5% 仅用于候选归组，合格判定仍使用记录冻结的容差。
+        if distance > VISUAL_PREFILL_MAX_RELATIVE_DIFFERENCE or sum(d == distance for d, _ in distances) != 1:
+            continue
+        slots = [group * 3 + repeat for repeat in (1, 2, 3) if group * 3 + repeat not in occupied]
+        if not slots:
+            continue
+        seq = slots[0]
+        weight = weights[group]
+        measured_at = None
+        if record.get("video_started_at"):
+            measured_at = (datetime.fromisoformat(record["video_started_at"]) +
+                           timedelta(seconds=float(offset))).isoformat(timespec="seconds")
+        row = _measurement_dict({
+            "seq": seq, "group_index": group + 1, "repeat_index": (seq - 1) % 3 + 1,
+            "nominal_g": weight["nominal_g"], "raw_display_value": str(candidate["display_value"]),
+            "raw_display_unit": candidate["display_unit"],
+            "decimal_places": len(str(candidate["display_value"]).split(".")[1]) if "." in str(candidate["display_value"]) else 0,
+            "normalized_g": float(value), "lower_limit_g": weight["lower_limit_g"],
+            "upper_limit_g": weight["upper_limit_g"],
+            "judgement": judge(value, weight["lower_limit_g"], weight["upper_limit_g"]),
+            "measured_at": measured_at, "video_offset_sec": float(offset),
+            "confidence": candidate.get("confidence"), "needs_review": 1, "is_corrected": 0,
+            "original_json": json.dumps({"source": "visual_prefill", "candidate": candidate}),
+        })
+        row.update(isPrefilled=True, candidateId=candidate["candidate_id"])
+        rows.append(row)
+        occupied.add(seq)
+        used_times.add(offset)
+        used_candidates.add(candidate["candidate_id"])
+    return rows
+
+
 def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dict:
     record = vmodel.find(db, record_id)
     if record is None:
@@ -1327,6 +1396,11 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
                 item["groupIndex"] = group
                 item["seq"] = (group - 1) * 3 + item["repeatIndex"]
         measurements.sort(key=lambda item: item["seq"])
+    candidates = json.loads(record.get("visual_candidates") or "[]")
+    recognition = frozen.get("recognition") or {}
+    if recognition.get("recognition_mode") == "visual_candidates" or (not recognition.get("recognition_mode") and not measurements):
+        measurements.extend(_visual_prefill(record, candidates, snapshot_weights, measurements))
+        measurements.sort(key=lambda item: item["seq"])
     versions = vmodel.versions_of(db, record_id)
     for version in versions:
         version["changeLabel"] = CHANGE_LABELS.get(version["change_type"],
@@ -1350,7 +1424,7 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
     header = {
         "id": record["id"],
         "frozenContext": frozen,
-        "visualCandidates": json.loads(record.get("visual_candidates") or "[]"),
+        "visualCandidates": candidates,
         "recognitionEvidence": frozen.get("recognition") or {},
         "pdfs": evidence.pdfs(db, record_id),
         "revisions": [{"versionNo": r["version_no"], "createdAt": r["created_at"]}

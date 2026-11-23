@@ -20,6 +20,7 @@
 
   function mount(root, context) {
     const recordId = context && context.param;
+    root.dataset.recordId = recordId || '';
     UI.clear(root);
 
     if (!recordId) {
@@ -32,13 +33,16 @@
   }
 
   async function load(root, recordId) {
+    if (root.dataset.recordId !== recordId) return;
     UI.clear(root);
     root.append(UI.el('p', 'card-note', '正在加载记录……'));
 
     try {
       const data = await UI.api(`/api/records/${encodeURIComponent(recordId)}`);
+      if (root.dataset.recordId !== recordId) return;
       render(root, recordId, data);
     } catch (err) {
+      if (root.dataset.recordId !== recordId) return;
       UI.clear(root);
       root.append(UI.pageHead('校验记录', '记录加载失败。'));
       root.append(UI.el('p', 'notice is-error', `加载失败：${err.message}`));
@@ -377,9 +381,11 @@
 
     /* ── 测量与判定 ───────────────────────────────────────────── */
     const measureCard = UI.card('测量与判定');
-    if (recognition.recognition_mode === 'visual_candidates') {
+    const prefilledCount = measurements.filter(item => item.isPrefilled).length;
+    if (prefilledCount || recognition.recognition_mode === 'visual_candidates') {
       measureCard.append(UI.el('p', 'notice is-warn',
-        `无称量语音事件，已保留 ${(record.visualCandidates || []).length} 个视觉稳定候选，请逐次核对砝码组和称量次序。`));
+        prefilledCount ? `已按冻结台账预填 ${prefilledCount} 条视觉示值，请逐次核对砝码组、称量次序和示值后保存。`
+          : `无称量语音事件，已保留 ${(record.visualCandidates || []).length} 个视觉稳定候选，请逐次核对砝码组和称量次序。`));
     }
     const recognitionWarnings = {
       speech_visual_evidence_count_mismatch: '语音事件与视觉候选数量不同，请核对每次称量的关联。',

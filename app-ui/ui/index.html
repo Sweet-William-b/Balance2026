@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>新建校验 · 电子天平日常校验</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=20261110-layout">
+<link rel="stylesheet" href="style.css?v=20261123-info-fields">
 </head>
 <body>
 
@@ -151,11 +151,10 @@
             <span class="badge" id="info-badge">待识别</span>
           </div>
 
-          <p class="info-empty">识别后自动填写天平、砝码和拍摄时间。</p>
           <div class="balance-list" id="balance-list">
             <article class="balance-card is-empty" id="balance-card">
               <div class="bc-top">
-                <b class="mono" id="balance-id">待识别</b>
+                <b class="mono" id="balance-id">—</b>
                 <span class="bc-sub" id="balance-sub">天平编号</span>
               </div>
               <div class="bc-meta" id="balance-meta">识别完成后自动填入</div>
@@ -215,6 +214,7 @@
         </div>
 
         <div class="result-summary" id="result-summary"></div>
+        <div id="result-candidates" class="is-hidden"></div>
 
         <div class="table-wrap">
           <table class="data">
@@ -337,6 +337,6 @@
 <script src="pages/review-all.js"></script>
 <script src="pages/review-detail.js"></script>
 <script src="pages/review-trend.js"></script>
-<script src="app.js?v=20261110-layout"></script>
+<script src="app.js?v=20261123-visual-prefill"></script>
 </body>
 </html>

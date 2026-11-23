@@ -201,6 +201,8 @@ class Handler(SimpleHTTPRequestHandler):
             client_ip=self.client_ip(),
             user_agent=(self.headers.get("User-Agent") or "")[:255],
             is_local=self.is_local(),
+            is_same_host=(self.is_local()
+                          or self.client_ip() == self.connection.getsockname()[0]),
             request_id=request_id,
         )
         # ① 解析会话：无论接口公开与否都做，公开接口也要知道是谁在调

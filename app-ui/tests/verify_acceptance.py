@@ -217,7 +217,11 @@ class AcceptanceTests(unittest.TestCase):
         result = {"balance_id": self.balance["serial_no"], "measurements": [], "visual_candidates": candidates}
         data = service.create_from_run(self.db, actor=self.op, result=result, weight_set_id=self.ws["id"],
             video_start_time="2026-11-10T10:00:00+08:00", allow_incomplete=True)
-        self.assertEqual(data["measurements"], []); self.assertIsNone(data["record"]["overallResult"])
+        self.assertEqual(len(data["measurements"]), 1)
+        self.assertTrue(data["measurements"][0]["isPrefilled"])
+        self.assertTrue(data["measurements"][0]["needsReview"])
+        self.assertEqual(vm.measurements_of(self.db, data["record"]["id"]), [])
+        self.assertIsNone(data["record"]["overallResult"])
         self.assertEqual(len(data["record"]["snapshot"]["weights"]), 3)
         self.assertEqual(len(data["record"]["visualCandidates"]), 1)
         with self.assertRaises(ConflictError): service.submit_record(self.db, actor=self.op, record_id=data["record"]["id"])

@@ -29,6 +29,9 @@
         const option = UI.el('option', null, `${c.display_value} ${c.display_unit} · ${interval} · ${evidence}`);
         option.value = String(index); select.append(option);
       });
+      if (item.isPrefilled) {
+        select.value = String(candidates.findIndex(c => c.candidate_id === item.candidateId));
+      }
       const raw = UI.el('input'); raw.value = item.rawDisplayValue || ''; raw.style.width = '110px'; raw.setAttribute('aria-label', `第${seq}次示值`);
       const unit = UI.el('select'); ['g', 'mg'].forEach(u => { const o = UI.el('option', null, u); o.value = u; unit.append(o); }); unit.value = item.rawDisplayUnit || 'g';
       const offset = UI.el('input'); offset.type = 'number'; offset.step = 'any'; offset.min = '0'; offset.value = item.videoOffsetSec ?? ''; offset.style.width = '90px'; offset.setAttribute('aria-label', `第${seq}次视频秒数`);
@@ -47,7 +50,8 @@
       });
       [select, raw, unit, offset, time].forEach(input => { const td = UI.el('td'); td.append(input); tr.append(td); });
       const original = item.original || {};
-      tr.append(UI.cell(original.raw_display_value ? `${original.raw_display_value} ${original.raw_display_unit} · ${original.measured_at || '时间缺失'}` : '无原始行，需核对候选录像'));
+      tr.append(UI.cell(item.isPrefilled ? '视觉候选预填，砝码组与次数待核对'
+        : original.raw_display_value ? `${original.raw_display_value} ${original.raw_display_unit} · ${original.measured_at || '时间缺失'}` : '无原始行，需核对候选录像'));
       tbody.append(tr); inputs.push({ seq, raw, unit, offset, time, select });
     }
     content.append(wrap);

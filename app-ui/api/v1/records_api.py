@@ -203,6 +203,8 @@ def _slots(record: dict, measurements: list[dict]) -> list[dict]:
                     item.get("upperLimitG"), 4) or upper_text,
                 "item_result": _result(item.get("judgement")),
                 "needs_review": bool(item.get("needsReview")),
+                "prefilled": bool(item.get("isPrefilled")),
+                "candidate_id": item.get("candidateId"),
                 "anomalies": anomalies,
             })
     return slots

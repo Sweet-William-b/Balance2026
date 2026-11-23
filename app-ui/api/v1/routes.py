@@ -47,6 +47,7 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", "/api/v1/tasks/local",   tasks_api.create_local, "task:create"),
     Route("GET",  "/api/v1/tasks",         tasks_api.list_tasks, "task:read"),
     Route("POST", "/api/v1/tasks/{id}/start-time", tasks_api.finalize, "task:create"),
+    Route("POST", "/api/v1/tasks/{id}/cancel", tasks_api.cancel, "task:create"),
     Route("GET",  "/api/v1/tasks/{id}",    tasks_api.get_task, "task:read"),
 
     Route("GET",  "/api/v1/records",       records_api.list_records, "record:read"),
