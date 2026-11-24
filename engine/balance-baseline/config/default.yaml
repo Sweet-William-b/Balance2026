@@ -1,6 +1,8 @@
 video:
   global_fps: 1.0
   sample_fps: 3.0
+  # Experimental audio-guided scheduling. Leave disabled for production.
+  experimental_audio_windows: false
   # Only slow full-frame scans while IDs, ROI, and recent numeric evidence are valid.
   tracked_global_interval_seconds: 10.0
   # Keep periodic identity discovery after the initial dense search.
@@ -13,6 +15,8 @@ ocr:
   cpu_threads: 4
   # Restrict only the OCR process on supported Windows hybrid CPUs.
   prefer_performance_cores: true
+  # Experimental. Validated production runs use false.
+  experimental_screen_tracking: false
   enable_mkldnn: true
   min_confidence: 0.5
   unit_min_confidence: 0.3
