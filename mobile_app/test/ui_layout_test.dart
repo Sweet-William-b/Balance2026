@@ -259,10 +259,26 @@ void main() {
     expect(find.text('取用 100 g、50 g、20 g'), findsOneWidget);
     await tester.ensureVisible(find.text('拍摄视频'));
     await tester.tap(find.text('拍摄视频'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(picker.calls, 0);
+    expect(find.text('开拍前确认'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '打开相机'))
+          .onPressed,
+      isNull,
+    );
+    for (final step in ['天平与砝码已核对', '人员和天平编号卡已备齐', '秤盘和显示屏可同时入镜']) {
+      await tester.tap(find.text(step));
+      await tester.pump();
+    }
+    await tester.tap(find.text('打开相机'));
     await tester.pumpAndSettle();
     expect(picker.calls, 1);
     expect(picker.lastSource, ImageSource.camera);
     await capture('collection-form');
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets(

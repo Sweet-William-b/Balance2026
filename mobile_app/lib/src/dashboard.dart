@@ -8,7 +8,8 @@ class CalibrationDashboard extends StatefulWidget {
   const CalibrationDashboard({
     super.key,
     required this.session,
-    required this.onUpload,
+    required this.queue,
+    required this.onPending,
     required this.onCapture,
     required this.onSelect,
     required this.onTasks,
@@ -16,7 +17,8 @@ class CalibrationDashboard extends StatefulWidget {
     required this.onRecord,
   });
   final Session session;
-  final VoidCallback onUpload, onCapture, onSelect, onTasks, onRecords;
+  final CollectionQueue queue;
+  final VoidCallback onPending, onCapture, onSelect, onTasks, onRecords;
   final ValueChanged<String> onRecord;
   @override
   State<CalibrationDashboard> createState() => _DashboardState();
@@ -24,10 +26,9 @@ class CalibrationDashboard extends StatefulWidget {
 
 class _DashboardState extends State<CalibrationDashboard> {
   List<Json>? tasks, records;
-  Json? draft;
   int totalTasks = 0;
   bool busy = false;
-  String? error, draftError;
+  String? error;
   @override
   void initState() {
     super.initState();
@@ -39,14 +40,7 @@ class _DashboardState extends State<CalibrationDashboard> {
     setState(() {
       busy = true;
       error = null;
-      draftError = null;
     });
-    try {
-      final saved = await readCollectionDraft(widget.session);
-      if (mounted) setState(() => draft = saved);
-    } catch (_) {
-      if (mounted) setState(() => draftError = '上次采集暂时无法读取，请进入采集页检查。');
-    }
     try {
       final values = await Future.wait([
         widget.session.api.get('/tasks', query: {'page': 1, 'page_size': 20}),
@@ -108,26 +102,29 @@ class _DashboardState extends State<CalibrationDashboard> {
               ),
             ),
           ),
-          if (draft != null || draftError != null) ...[
+          if (widget.session.canUpload) ...[
             const SizedBox(height: 16),
             Card(
               color: const Color(0xfffff8e9),
-              child: ListTile(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
+              child: AnimatedBuilder(
+                animation: widget.queue,
+                builder: (context, _) => ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  leading: const Icon(
+                    Icons.drafts_outlined,
+                    color: Color(0xff996500),
+                  ),
+                  title: const Text(
+                    '待上传',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text('${widget.queue.entries.length} 个视频'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: widget.onPending,
                 ),
-                leading: const Icon(
-                  Icons.drafts_outlined,
-                  color: Color(0xff996500),
-                ),
-                title: const Text(
-                  '继续上次采集',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(draftError ?? '待上传'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: widget.session.canUpload ? widget.onUpload : null,
               ),
             ),
           ],

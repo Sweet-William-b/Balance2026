@@ -261,6 +261,7 @@ def get_record(request: Request) -> tuple[int, dict]:
         "video_started_at": record.get("videoStartedAt"),
         "time_status": record.get("timeStatus"),
         "recognition_evidence": record.get("recognitionEvidence") or {},
+        "collection": record.get("collection") or {},
         "operator_verification_required": (record.get("operatorIdentityStatus") == "unverified"
                                            and not record.get("operatorIdentityReview")),
         "visual_candidates": record.get("visualCandidates") or [],

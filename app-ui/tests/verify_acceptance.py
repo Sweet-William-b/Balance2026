@@ -90,6 +90,22 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(service.get_record(self.db, rid, actor=self.rv)["record"]["releaseStatus"], "unusable")
         self.assertEqual(service.list_records(self.db, actor=self.rv)["rows"][0]["releaseStatus"], "unusable")
 
+    def test_offline_collection_context_requires_review_time_check(self):
+        from services import tasks
+
+        checks = dict.fromkeys(("equipment", "identity_card", "camera_frame"), "2026-11-10T09:59:58+08:00")
+        metadata = json.loads(tasks._collection_context(json.dumps({"checks": checks, "timePending": True})))
+        data = service.create_from_run(self.db, actor=self.op, result=self.result(), weight_set_id=self.ws["id"],
+            video_start_time="2026-11-10T10:00:00+08:00", collection_context=metadata)
+        rid = data["record"]["id"]
+        self.conditions(rid)
+        service.submit_record(self.db, actor=self.op, record_id=rid)
+        with self.assertRaisesRegex(ValidationError, "先核对"):
+            service.confirm_record(self.db, actor=self.rv, record_id=rid)
+        saved = service.confirm_record(self.db, actor=self.rv, record_id=rid, collection_time_checked=True)
+        self.assertEqual(saved["record"]["collection"], metadata)
+        self.assertEqual(saved["record"]["status"], "confirmed")
+
     def test_low_confidence_review_and_concurrency(self):
         from api.v1.records_api import _anomalies
         data = self.create(self.result(.1)); rid = data["record"]["id"]; self.conditions(rid)

@@ -109,6 +109,24 @@ def _check_department(value: str) -> str:
     return text
 
 
+def _collection_context(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    allowed = ("equipment", "identity_card", "camera_frame")
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or set(data) != {"checks", "timePending"}:
+            raise ValueError()
+        checks = data["checks"]
+        if (not isinstance(checks, dict) or (checks and set(checks) != set(allowed))
+                or type(data["timePending"]) is not bool):
+            raise ValueError()
+        data["checks"] = {key: _check_start_time(checks[key])[0] for key in allowed if key in checks}
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValidationError("手机采集检查项或时间来源格式不正确") from exc
+    return json.dumps(data, separators=(",", ":"))
+
+
 # --------------------------------------------------------------------------- #
 # 创建任务
 # --------------------------------------------------------------------------- #
@@ -148,6 +166,7 @@ def _create_task_row(
     video_start_time: str,
     video_file_id: str,
     expected_employee_no: str,
+    collection_context: str | None = None,
 ) -> tuple[dict, bool]:
     existing = tmodel.find_by_client(db, actor["id"], client_request_id)
     if existing is not None:
@@ -156,7 +175,8 @@ def _create_task_row(
                 and existing["department"] == department
                 and existing["video_start_time"] == video_start_time
                 and existing["source"] == source
-                and existing.get("expected_employee_no") == expected_employee_no)
+                and existing.get("expected_employee_no") == expected_employee_no
+                and existing.get("collection_context") == collection_context)
         if not same:
             raise ConflictError("client_request_id 已用于内容不同的任务")
         return existing, False
@@ -169,6 +189,7 @@ def _create_task_row(
             weight_set_id=weight_set_id, department=department,
             video_file_id=video_file_id, video_start_time=video_start_time,
             expected_employee_no=expected_employee_no,
+            collection_context=collection_context,
             created_at=now_iso())
         audit.record(
             db, action="import", actor=actor, target_type="task",
@@ -239,6 +260,7 @@ def create_upload_task(
     temp_path: str | Path,
     original_name: str,
     size_bytes: int,
+    collection_context: str | None = None,
 ) -> tuple[dict, bool]:
     """手机上传：校验并搬到 data/files/videos，再入队。"""
     actor = actor or {}
@@ -247,6 +269,7 @@ def create_upload_task(
     expected_employee_no = _expected_employee_no(actor)
     client_request_id = _check_client_request_id(client_request_id)
     video_start_time, _ = _check_start_time(video_start_time)
+    collection_context = _collection_context(collection_context)
     department = _check_department(department)
     _check_reference(db, balance_id, weight_set_id)
     suffix = _check_extension(original_name)
@@ -272,6 +295,7 @@ def create_upload_task(
             and existing.get("video_start_time") == video_start_time
             and existing.get("source") == "mobile"
             and existing.get("expected_employee_no") == expected_employee_no
+            and existing.get("collection_context") == collection_context
         )
         if not same:
             raise ConflictError("client_request_id 已用于内容不同的上传")
@@ -289,13 +313,25 @@ def create_upload_task(
     final = folder / f"{uuid.uuid4().hex}{suffix}"
     shutil.move(str(temp), str(final))
 
-    file_id = _insert_file(db, path=final, size=final.stat().st_size,
-                           notes="手机上传视频")
-    return _create_task_row(
-        db, actor=actor, source="mobile", client_request_id=client_request_id,
-        balance_id=balance_id, weight_set_id=weight_set_id,
-        department=department, video_start_time=video_start_time,
-        video_file_id=file_id, expected_employee_no=expected_employee_no)
+    keep_file = False
+    try:
+        with db.transaction():
+            previous = tmodel.find_by_client(db, actor["id"], client_request_id)
+            if previous and previous["video_size_bytes"] != size_bytes:
+                raise ConflictError("client_request_id 已用于内容不同的上传")
+            file_id = (previous["video_file_id"] if previous else
+                       _insert_file(db, path=final, size=size_bytes, notes="手机上传视频"))
+            task, created = _create_task_row(
+                db, actor=actor, source="mobile", client_request_id=client_request_id,
+                balance_id=balance_id, weight_set_id=weight_set_id,
+                department=department, video_start_time=video_start_time,
+                video_file_id=file_id, expected_employee_no=expected_employee_no,
+                collection_context=collection_context)
+        keep_file = created
+        return task, created
+    finally:
+        if not keep_file:
+            final.unlink(missing_ok=True)
 
 
 def _probe_video(path: Path) -> dict:
@@ -464,6 +500,7 @@ def finalize_task(db: SQLiteDatabase, *, actor: dict, task_id: str,
             allow_incomplete=True,
             task_id=task_id,
             source=task["source"],
+            collection_context=json.loads(task.get("collection_context") or "{}"),
         )
         header = record["record"]
         tmodel.update_identity(
@@ -732,6 +769,7 @@ def _save_result(db: SQLiteDatabase, task: dict, result, actor: dict) -> None:
             allow_incomplete=True,
             task_id=task_id,
             source=task["source"],
+            collection_context=json.loads(task.get("collection_context") or "{}"),
         )
     except Exception as exc:                    # noqa: BLE001
         tmodel.mark_failed(db, task_id, code="RECORD_CREATE_FAILED",
