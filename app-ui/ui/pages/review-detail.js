@@ -49,6 +49,18 @@
     }
   }
 
+  const incidentField = {
+    name: 'incident', label: '常用异常', type: 'select', value: '',
+    options: ['', '读数不稳', '量程未切换', '屏幕变暗', '画面偏移', '单位无法辨认'].map(value => ({
+      value, label: value || '选择一项（可选）',
+    })),
+  };
+  function incidentNote(values) {
+    const note = values.abnormalNote;
+    if (!values.incident || note.includes(values.incident)) return note;
+    return !note || note === '无' ? values.incident : `${note}，${values.incident}`;
+  }
+
   async function openConditions(root, recordId, record) {
     const extra = record.extra || {};
     const result = await UI.modal({
@@ -82,7 +94,7 @@
                     { value: 'fail', label: '不合格' },
                     { value: 'na', label: '未完成（不可使用）' }],
         },
-        {
+        incidentField, {
           name: 'abnormalNote', label: '异常说明', value: extra.abnormalNote || '',
           hint: '有异常时填写；没有可留空',
         },
@@ -95,7 +107,7 @@
             levelStatus: values.levelStatus,
             innerCalibResult: values.innerCalibResult,
             outerCalibResult: values.outerCalibResult,
-            abnormalNote: values.abnormalNote,
+            abnormalNote: incidentNote(values),
           },
         });
         UI.toast('使用前条件已保存', 'info');
@@ -145,7 +157,7 @@
                     { value: 'fail', label: '不合格' },
                     { value: 'na', label: '未完成（不可使用）' }],
         },
-        {
+        incidentField, {
           name: 'abnormalNote', label: '异常说明', value: extra.abnormalNote || '',
         },
       ],
@@ -165,8 +177,8 @@
           .forEach((key) => {
             if (values[key] !== current[key]) changes[key] = values[key];
           });
-        if ((values.abnormalNote || '') !== current.abnormalNote) {
-          changes.abnormalNote = values.abnormalNote;
+        if (incidentNote(values) !== current.abnormalNote) {
+          changes.abnormalNote = incidentNote(values);
         }
         if (!Object.keys(changes).length) {
           throw new Error('没有修改任何内容');
@@ -403,6 +415,20 @@
     const evidence = Review.evidenceBar(record, measurements);
     const videoEl = evidence.querySelector('video');
     evidenceCard.append(evidence);
+    const collection = record.collection || {};
+    const checks = collection.checks || {};
+    if (Object.keys(checks).length || collection.timePending) {
+      const checklist = UI.el('div', 'card-note');
+      const names = { equipment: '天平与砝码', identity_card: '编号卡', camera_frame: '秤盘与显示屏' };
+      const rows = Object.keys(names).filter(key => checks[key])
+        .map(key => [names[key], UI.fmtDateTime(checks[key])]);
+      if (collection.timePending) rows.push(['手机拍摄时间', record.status === 'confirmed' ? '复核已确认' : '时间待确认']);
+      checklist.append(UI.kvGrid(rows));
+      if (videoEl && Object.keys(checks).length) checklist.append(UI.button('查看录像片头', {
+        small: true, onClick: () => { videoEl.currentTime = 0; videoEl.scrollIntoView({ block: 'nearest' }); },
+      }));
+      evidenceCard.append(checklist);
+    }
     const recognition = record.recognitionEvidence || {};
     const tail = recognition.unconfirmed_tail;
     if (tail) {
@@ -438,7 +464,7 @@
     workspace.append(measureCard, support);
     root.append(workspace);
     if (measurements.some(item => item.needsReview) || measurements.length !== 9) {
-      measureCard.querySelector('.card-head').after(UI.el('p', 'notice is-error', '识别结果需要人工核对：请核对缺测、时间或低置信项。'));
+      measureCard.querySelector('.card-head').after(UI.el('p', 'notice is-error', '先定位缺测或低置信片段。屏幕偏暗可唤醒，画面偏移请重新对准，读数跳动请等稳定后补拍。'));
     }
     const archive = global.MeasurementEditor.archivePanel(data, () => load(root, recordId));
 

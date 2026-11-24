@@ -349,6 +349,7 @@ def create_from_run(
     video_file_id: str | None = None,
     task_id: str | None = None,
     source: str | None = None,
+    collection_context: dict | None = None,
     operator_identity_status: str | None = None,
     video_operator_no: str | None = None,
 ) -> dict:
@@ -562,6 +563,7 @@ def create_from_run(
             "measurementObservations": {"range_evidence": range_evidence,
                                         "frame_evidence": frame_evidence,
                                         "stability_marker": balance.get("stability_marker")},
+            "collection": collection_context or {},
         }, result.get("visual_candidates") or [])
         evidence.capture_originals(db, verification_id)
         vmodel.insert_snapshot(
@@ -1140,6 +1142,7 @@ def confirm_record(
     actor: dict | None,
     record_id: str,
     note: str | None = None,
+    collection_time_checked: bool = False,
     client_ip: str | None = None,
 ) -> dict:
     if not has_permission((actor or {}).get("role", ""), "verification.confirm"):
@@ -1153,6 +1156,9 @@ def confirm_record(
             "不能复核确认")
     if record["overall_result"] not in ("pass", "fail"):
         raise ConflictError("总体结论未确定，不能确认")
+    collection_pending = (json.loads(record.get("frozen_context") or "{}").get("collection") or {}).get("timePending")
+    if collection_pending and collection_time_checked is not True:
+        raise ValidationError("此录像由手机离线采集或暂存，请先核对视频开始时间")
 
     measurements = vmodel.measurements_of(db, record_id)
     if len(measurements) != GROUPS_REQUIRED * REPEATS_REQUIRED:
@@ -1188,6 +1194,7 @@ def confirm_record(
             db, action="review", actor=actor, target_type="verification",
             target_id=record_id,
             detail=f"复核确认并锁定：{record['record_no']}"
+                   + ("；已核对手机采集时间" if collection_pending else "")
                    + (f"（意见：{note}）" if note else ""),
             client_ip=client_ip,
         )
@@ -1500,6 +1507,7 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
         "visualCandidates": candidates,
         "tailMeasurementCandidate": measurement_review.tail_measurement_candidate(frozen),
         "recognitionEvidence": frozen.get("recognition") or {},
+        "collection": frozen.get("collection") or {},
         "pdfs": evidence.pdfs(db, record_id),
         "revisions": [{"versionNo": r["version_no"], "createdAt": r["created_at"]}
                       for r in evidence.revisions(db, record_id)],

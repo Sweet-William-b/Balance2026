@@ -81,7 +81,17 @@ class Api {
               ? '登录已过期，请重新登录'
               : '请求失败${status == null ? '' : '（$status）'}，请重试',
       };
-      throw ApiError(message, status: status);
+      final offline = const {
+        DioExceptionType.connectionTimeout,
+        DioExceptionType.connectionError,
+        DioExceptionType.receiveTimeout,
+        DioExceptionType.sendTimeout,
+      }.contains(e.type);
+      throw ApiError(
+        message,
+        status: status,
+        code: offline ? 'connection_unavailable' : null,
+      );
     } on FormatException {
       throw const ApiError('电脑返回的内容无法解析，请核对服务地址');
     }

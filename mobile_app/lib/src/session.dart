@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,8 +29,19 @@ class Session extends ChangeNotifier {
       expiresAt = await _vault.read(key: 'expires_at');
       final expiry = DateTime.tryParse(expiresAt ?? '');
       if (token != null && expiry != null && expiry.isAfter(DateTime.now())) {
-        user = await api.get('/auth/me');
-        isTestService = (await api.get('/health'))['mode'] == 'test';
+        try {
+          user = await api.get('/auth/me');
+          final health = await api.get('/health');
+          isTestService = health['mode'] == 'test';
+          await _cacheUser();
+        } on ApiError catch (error) {
+          if (error.code != 'connection_unavailable') rethrow;
+          final cached = await _vault.read(key: 'offline_user:$server');
+          if (cached == null) rethrow;
+          final entry = asJson(jsonDecode(cached));
+          user = asJson(entry['user']);
+          isTestService = entry['test'] == true;
+        }
       } else {
         await _clear();
       }
@@ -98,15 +110,25 @@ class Session extends ChangeNotifier {
     expiresAt = result['expires_at'].toString();
     user = incomingUser;
     isTestService = health['mode'] == 'test';
+    await _cacheUser();
     notice = null;
     notifyListeners();
   }
 
   Future<void> logout() async {
-    await api.logout();
+    try {
+      await api.logout();
+    } on ApiError catch (error) {
+      if (error.code != 'connection_unavailable') rethrow;
+    }
     await _clear();
     notifyListeners();
   }
+
+  Future<void> _cacheUser() => _vault.write(
+    key: 'offline_user:$server',
+    value: jsonEncode({'user': user, 'test': isTestService}),
+  );
 
   Future<void> _clear() async {
     token = null;
@@ -117,6 +139,7 @@ class Session extends ChangeNotifier {
     _api = null;
     await _vault.delete(key: 'access_token');
     await _vault.delete(key: 'expires_at');
+    await _vault.delete(key: 'offline_user:$server');
   }
 
   void expire() {
@@ -125,11 +148,13 @@ class Session extends ChangeNotifier {
     user = null;
     token = null;
     final oldApi = _api;
+    final oldServer = server;
     _api = null;
     Future.microtask(() async {
       oldApi?.close();
       await _vault.delete(key: 'access_token');
       await _vault.delete(key: 'expires_at');
+      await _vault.delete(key: 'offline_user:$oldServer');
     });
     notifyListeners();
   }

@@ -305,13 +305,19 @@
       hint: '确认后记录将锁定，普通用户不能再修改；'
           + '后续更正须走受控更正流程。',
       submitText: '确认并锁定',
-      fields: [{
+      fields: [...(record.collection?.timePending ? [{
+        name: 'timeChecked', label: `手机开始时间 ${UI.fmtDateTime(record.videoStartedAt)}`,
+        type: 'select', required: true, options: [
+          { value: '', label: '请选择时间核对结果' },
+          { value: 'checked', label: '已核对录像开始时间' },
+        ],
+      }] : []), {
         name: 'note', label: '复核意见（可选）', type: 'textarea', rows: 2,
         placeholder: '例如：测量明细与视频一致',
       }],
       onSubmit: async (values) => UI.api(
         `/api/records/${encodeURIComponent(record.id)}/confirm`,
-        { method: 'POST', body: { note: values.note } }),
+        { method: 'POST', body: { note: values.note, collectionTimeChecked: values.timeChecked === 'checked' } }),
     });
     if (result) UI.toast(`已确认并锁定 ${record.recordNo}`, 'info');
     return Boolean(result);

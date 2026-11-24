@@ -5,6 +5,8 @@ import 'api.dart';
 import 'session.dart';
 import 'upload.dart';
 import 'dashboard.dart';
+import 'collection_draft.dart';
+import 'collection_queue_page.dart';
 import 'widgets.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -399,16 +401,61 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeState();
 }
 
-class _HomeState extends State<HomeScreen> {
+class _HomeState extends State<HomeScreen> with WidgetsBindingObserver {
   int tab = 0, revision = 0;
   String? error;
   bool busy = false;
+  late final queue = CollectionQueue(widget.session);
+  Timer? retry;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    startSync();
+    if (widget.session.canUpload) {
+      unawaited(
+        queue.store.loadCatalog(widget.session.api).catchError((Object _) {}),
+      );
+    }
+  }
+
+  void startSync() {
+    if (!widget.session.canUpload || retry != null) return;
+    unawaited(queue.drain());
+    retry = Timer.periodic(const Duration(seconds: 12), (_) => queue.drain());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      startSync();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      retry?.cancel();
+      retry = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    retry?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    queue.dispose();
+    super.dispose();
+  }
+
   Future<void> upload({ImageSource? source}) async {
     await openPage(
       context,
-      UploadScreen(session: widget.session, initialSource: source),
+      UploadScreen(
+        session: widget.session,
+        initialSource: source,
+        queue: queue,
+      ),
     );
     if (mounted) {
+      unawaited(queue.drain());
       setState(() {
         revision++;
       });
@@ -447,7 +494,9 @@ class _HomeState extends State<HomeScreen> {
               0 => CalibrationDashboard(
                 key: ValueKey('collection$revision'),
                 session: s,
-                onUpload: upload,
+                queue: queue,
+                onPending: () =>
+                    openPage(context, CollectionQueuePage(queue: queue)),
                 onCapture: () => upload(source: ImageSource.camera),
                 onSelect: () => upload(source: ImageSource.gallery),
                 onTasks: () => setState(() => tab = 1),
@@ -991,6 +1040,11 @@ class _RecordState extends State<RecordScreen> {
                 '拍摄开始',
                 localDateTime(r['video_started_at'] ?? r['video_start_time']),
               ),
+              if ((r['collection'] as Map?)?['timePending'] == true)
+                row(
+                  '时间核对',
+                  r['record_status'] == 'confirmed' ? '复核已确认' : '时间待确认',
+                ),
               row('部门', r['department']),
               row('校验人员', (r['operator'] as Map?)?['name']),
               row(
