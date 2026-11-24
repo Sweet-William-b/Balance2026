@@ -68,6 +68,21 @@ def _pairing_address(value: str) -> bool:
     return not (addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast)
 
 
+def _pairing_interfaces() -> dict[str, str]:
+    try:
+        import psutil
+
+        stats = psutil.net_if_stats()
+        return {item.address: name for name, addresses in psutil.net_if_addrs().items()
+                if name in stats and stats[name].isup
+                for item in addresses if item.family == socket.AF_INET}
+    except (ImportError, OSError):
+        try:
+            return dict.fromkeys(socket.gethostbyname_ex(socket.gethostname())[2], "")
+        except OSError:
+            return {}
+
+
 CURRENT_PHASE = "P1 · 认证与权限"
 
 #: 会话 Cookie 名
@@ -437,25 +452,25 @@ class Handler(SimpleHTTPRequestHandler):
         host, port = self.server.server_address[:2]
         if host in LOCAL_ADDRESSES:
             return self.send_html("<h1>手机连接</h1><p>请使用 Start-LAN.cmd 启动电脑服务。</p>")
-        addresses = {self.connection.getsockname()[0]}
-        if host == "0.0.0.0":
-            try:
-                addresses.update(socket.gethostbyname_ex(socket.gethostname())[2])
-            except OSError:
-                pass
-        addresses = sorted(addr for addr in addresses if _pairing_address(addr))
+        local_address = self.connection.getsockname()[0]
+        interfaces = _pairing_interfaces()
+        addresses = interfaces.copy() if host == "0.0.0.0" else {}
+        addresses[local_address] = interfaces.get(local_address, "")
         try:
             import segno
         except ImportError:
             return self.send_html("<h1>手机连接</h1><p>当前环境缺少二维码组件，请在手机手动填写局域网地址。</p>")
 
         cards = []
-        for addr in addresses:
+        for addr in sorted(addresses, key=lambda addr: (addr != local_address, addr)):
+            if not _pairing_address(addr):
+                continue
             origin = f"http://{addr}:{port}"
             value = "balance2026://connect?" + urlencode({"server": origin})
             png = segno.make_qr(value).png_data_uri(scale=6)
+            label = f'<strong>{escape(addresses[addr])}</strong><br>' if addresses[addr] else ""
             cards.append(f'<figure><img src="{escape(png)}" alt="手机连接二维码">'
-                         f'<figcaption>{escape(origin)}</figcaption></figure>')
+                         f'<figcaption>{label}{escape(origin)}</figcaption></figure>')
         content = "".join(cards) or "<p>没有发现可用的局域网 IPv4 地址，请检查电脑网络。</p>"
         self.send_html(
             '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
@@ -463,7 +478,7 @@ class Handler(SimpleHTTPRequestHandler):
             '<title>手机连接</title><style>body{font:16px system-ui;margin:32px}'
             'main{display:flex;flex-wrap:wrap}figure{text-align:center;margin:16px}</style>'
             '<h1>手机连接</h1><p>在安卓 App 的“连接电脑”中点“扫一扫”。'
-            '如果电脑有多个地址，请选与手机同一网络的地址。</p>'
+            '扫码成功后 App 会自动保存地址。如果有多个网卡，请选手机所在网络。</p>'
             f'<main>{content}</main><p><a href="/">返回电脑工作台</a></p></html>'
         )
 

@@ -39,14 +39,39 @@ class Session extends ChangeNotifier {
     }
   }
 
+  Future<Json> probeServer(String value) async {
+    final candidate = Api(value);
+    try {
+      final health = await candidate
+          .get('/health')
+          .timeout(
+            const Duration(seconds: 8),
+            onTimeout: () => throw const ApiError('连接超时，请检查电脑服务和 Wi-Fi'),
+          );
+      final compatible =
+          health['mode'] == 'test' ||
+          (health['service'] == 'balance-backend' &&
+              health['api_version'] == 'v1');
+      if (health['status'] != 'ok' || !compatible) {
+        throw const ApiError('无法确认这是天平校验服务，请核对电脑地址');
+      }
+      return health;
+    } finally {
+      candidate.close();
+    }
+  }
+
   Future<void> setServer(String value) async {
     if (user != null) throw const ApiError('请先退出登录，再更换电脑服务地址');
     final normalized = normalizeServer(value);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('server', normalized);
+    if (!await prefs.setString('server', normalized)) {
+      throw const ApiError('无法保存电脑地址，请重试');
+    }
     _api?.close();
     _api = null;
     server = normalized;
+    notice = null;
     notifyListeners();
   }
 

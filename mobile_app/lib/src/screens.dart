@@ -244,24 +244,29 @@ class _ConfigState extends State<ConfigScreen> {
     ).push<String>(MaterialPageRoute(builder: (_) => const _PairingScanner()));
     if (!mounted || result == null) return;
     address.text = result;
-    await check();
+    await check(save: true);
   }
 
-  Future<void> check() async {
+  Future<void> check({bool save = false}) async {
+    final candidate = address.text;
     setState(() {
       busy = true;
       message = null;
     });
-    Api? api;
     try {
-      api = Api(address.text);
-      final health = await api.get('/health');
-      if (mounted) {
-        setState(() {
-          failed = false;
-          message = health['mode'] == 'test' ? '连接成功：联调测试服务（模拟结果）' : '电脑服务连接成功';
-        });
+      final health = await widget.session.probeServer(candidate);
+      if (!mounted) return;
+      if (save) {
+        await widget.session.setServer(candidate);
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.pop(context);
+        }
+        return;
       }
+      setState(() {
+        failed = false;
+        message = health['mode'] == 'test' ? '连接成功：联调测试服务（模拟结果）' : '电脑服务连接成功';
+      });
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -270,7 +275,6 @@ class _ConfigState extends State<ConfigScreen> {
         });
       }
     } finally {
-      api?.close();
       if (mounted) setState(() => busy = false);
     }
   }
