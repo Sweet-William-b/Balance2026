@@ -667,8 +667,10 @@ def _condition(value, name: str) -> str | None:
     return text
 
 
-def compute_release_status(extra: dict | None) -> str | None:
-    """四项齐全时给出 usable/unusable；缺项返回 None（未评估）。"""
+def compute_release_status(extra: dict | None, overall_result: str | None) -> str | None:
+    """九次测量和使用前条件均通过才允许放行。"""
+    if overall_result == "fail":
+        return "unusable"
     if not extra:
         return None
     cleanliness = extra.get("cleanliness")
@@ -679,9 +681,9 @@ def compute_release_status(extra: dict | None) -> str | None:
         return None
     if cleanliness != "ok" or level != "ok":
         return "unusable"
-    if inner == "fail" or outer == "fail":
+    if inner not in ("pass", "na") or outer != "pass":
         return "unusable"
-    return "usable"
+    return "usable" if overall_result == "pass" else None
 
 
 def set_conditions(
@@ -727,7 +729,7 @@ def set_conditions(
     measurement_review.require_conditions({**values, "abnormal_note": abnormal_note},
                                           vmodel.measurements_of(db, record_id))
 
-    release = ("unusable" if record.get("overall_result") == "fail" else compute_release_status(values))
+    release = compute_release_status(values, record.get("overall_result"))
     at = now_iso()
     with db.transaction():
         vmodel.upsert_extra(
@@ -951,15 +953,13 @@ def decide_correction(
             }
             vmodel.upsert_extra(
                 db, record_id, **values, at=at, by=actor["id"])
-            vmodel.set_release_status(
-                db, record_id, compute_release_status(values))
 
         if "measurements" in changes:
             cleaned = measurement_review.clean_edits(db, record, changes["measurements"], actor, correction["reason"])
             measurement_review.apply_edits(db, record, cleaned)
         measurement_review.validate_record(db, vmodel.find(db, record_id))
-        if vmodel.find(db, record_id)["overall_result"] == "fail":
-            vmodel.set_release_status(db, record_id, "unusable")
+        result = vmodel.find(db, record_id)["overall_result"]
+        vmodel.set_release_status(db, record_id, compute_release_status(vmodel.extra_of(db, record_id), result))
 
         vmodel.insert_version(
             db,
@@ -1100,7 +1100,6 @@ def submit_record(
         raise ConflictError("总体结论未确定，不能提交复核")
     if vmodel.snapshot_of(db, record_id) is None:
         raise ConflictError("缺少配置快照，不能提交复核")
-    measurement_review.validate_record(db, record)
 
     version_no = int(record["version_no"]) + 1
     change_type = "resubmit" if record["status"] == "rejected" else "submit"
@@ -1110,6 +1109,8 @@ def submit_record(
         if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
             raise ConflictError("记录已更新，请刷新后重新提交")
         measurement_review.validate_record(db, vmodel.find(db, record_id))
+        vmodel.set_release_status(db, record_id, compute_release_status(
+            vmodel.extra_of(db, record_id), record["overall_result"]))
         vmodel.mark_submitted(db, record_id, at=at, by=(actor or {}).get("id"),
                               version_no=version_no)
         vmodel.insert_version(
@@ -1159,7 +1160,6 @@ def confirm_record(
             f"记录必须包含 {GROUPS_REQUIRED * REPEATS_REQUIRED} 次测量，"
             f"实际 {len(measurements)} 次")
 
-    measurement_review.validate_record(db, record)
 
     version_no = int(record["version_no"]) + 1
     at = now_iso()
@@ -1168,6 +1168,8 @@ def confirm_record(
         if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
             raise ConflictError("记录已更新，请刷新后重新确认")
         measurement_review.validate_record(db, vmodel.find(db, record_id))
+        vmodel.set_release_status(db, record_id, compute_release_status(
+            vmodel.extra_of(db, record_id), record["overall_result"]))
         vmodel.mark_confirmed(db, record_id, at=at, by=(actor or {}).get("id"),
                               version_no=version_no)
         vmodel.insert_version(
@@ -1253,7 +1255,7 @@ def _decorate(row: dict) -> dict:
         "versionNo": row.get("version_no"),
         "verifiedOn": row.get("verified_on"),
         "result": row.get("overall_result"),
-        "releaseStatus": row.get("release_status"),
+        "releaseStatus": compute_release_status(row, row.get("overall_result")),
         "resultLabel": RESULT_LABELS.get(row.get("overall_result"),
                                          row.get("overall_result") or "待判定"),
         "balanceSerial": row.get("balance_serial"),
@@ -1511,7 +1513,7 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
         "overallResult": record["overall_result"],
         "resultLabel": RESULT_LABELS.get(record["overall_result"],
                                          record["overall_result"] or "待判定"),
-        "releaseStatus": record["release_status"],
+        "releaseStatus": compute_release_status(extra, record["overall_result"]),
         "operatorIdentityStatus": record.get("operator_identity_status"),
         "operatorIdentityReview": identity_review,
         "operatorIdentityOptions": [

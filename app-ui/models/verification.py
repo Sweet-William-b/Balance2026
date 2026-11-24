@@ -467,6 +467,7 @@ def _where(
 _SELECT_LIST = (
     "SELECT v.id, v.record_no, v.status, v.version_no, v.verified_on, "
     "v.overall_result, v.release_status, v.submitted_at, v.submitted_by, v.reviewed_at, "
+    "x.cleanliness, x.level_status, x.inner_calib_result, x.outer_calib_result, "
     "v.reject_reason, v.locked_at, v.remark, v.operator_id, v.reviewer_id, "
     "v.balance_id, v.created_at, v.updated_at, "
     "b.serial_no AS balance_serial, b.model AS balance_model, "
@@ -477,6 +478,7 @@ _SELECT_LIST = (
     "(SELECT COUNT(*) FROM verification_measurement m "
     " WHERE m.verification_id = v.id AND m.judgement = 'fail') AS fail_count "
     "FROM verification v "
+    "LEFT JOIN verification_extra x ON x.verification_id = v.id "
     "LEFT JOIN balance b ON b.id = v.balance_id "
     "LEFT JOIN user_account op ON op.id = v.operator_id "
     "LEFT JOIN user_account rv ON rv.id = v.reviewer_id "

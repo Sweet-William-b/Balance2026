@@ -78,6 +78,18 @@ class AcceptanceTests(unittest.TestCase):
         self.db.execute("UPDATE verification SET status='confirmed' WHERE id=?", (rid,))
         with self.assertRaises(ValidationError): record_print.build_print_payload(self.db, actor=self.rv, record_id=rid)
 
+    def test_external_check_na_prevents_release_even_on_old_records(self):
+        rid = self.create()["record"]["id"]
+        saved = service.set_conditions(self.db, actor=self.op, record_id=rid, cleanliness="ok",
+            level_status="ok", inner_calib_result="na", outer_calib_result="na")
+        self.assertEqual(saved["record"]["releaseStatus"], "unusable")
+        service.submit_record(self.db, actor=self.op, record_id=rid)
+        confirmed = service.confirm_record(self.db, actor=self.rv, record_id=rid)
+        self.assertEqual(confirmed["record"]["releaseStatus"], "unusable")
+        vm.set_release_status(self.db, rid, "usable")  # Simulate the value saved by an old release.
+        self.assertEqual(service.get_record(self.db, rid, actor=self.rv)["record"]["releaseStatus"], "unusable")
+        self.assertEqual(service.list_records(self.db, actor=self.rv)["rows"][0]["releaseStatus"], "unusable")
+
     def test_low_confidence_review_and_concurrency(self):
         from api.v1.records_api import _anomalies
         data = self.create(self.result(.1)); rid = data["record"]["id"]; self.conditions(rid)
@@ -126,12 +138,19 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(row["videoObservation"]["unstableSymbolObserved"])
         self.assertEqual(row["videoObservation"]["unitSource"], "recent_same_roi")
         args = dict(actor=self.op, record_id=record["id"], expected_version=1, reason="实测重新称量")
-        with self.assertRaises(ValidationError):
-            review.edit_measurements(self.db, **args, edits=[{"seq": 1, "retake": True}])
-        fixed = review.edit_measurements(self.db, **args, edits=[{
-            "seq": 1, "retake": True, "rawDisplayValue": "200.00001", "rawDisplayUnit": "g",
-            "videoOffsetSec": 11, "measuredAt": "2026-11-10T10:00:11+08:00",
-        }])
+        with patch.object(review.media, "record_video_duration", return_value=272.399667):
+            with self.assertRaisesRegex(ValidationError, "新位置"):
+                review.edit_measurements(self.db, **args, edits=[{"seq": 1, "retake": True}])
+            for retake in (False, True):
+                with self.assertRaisesRegex(ValidationError, "超出原视频时长"):
+                    review.edit_measurements(self.db, **args, edits=[{
+                        "seq": 1, "retake": retake, "videoOffsetSec": 999,
+                        "measuredAt": "2026-11-10T10:16:39+08:00",
+                    }])
+            fixed = review.edit_measurements(self.db, **args, edits=[{
+                "seq": 1, "retake": True, "rawDisplayValue": "200.00001", "rawDisplayUnit": "g",
+                "videoOffsetSec": 11, "measuredAt": "2026-11-10T10:00:11+08:00",
+            }])
         row, version = fixed["measurements"][0], fixed["record"]["versions"][-1]
         self.assertEqual(row["videoOffsetSec"], 11)
         self.assertFalse(row["rangeObservation"]["mismatch"])
@@ -217,8 +236,13 @@ class AcceptanceTests(unittest.TestCase):
             document.save(buffer)
         raw = buffer.getvalue()
         encoded = base64.b64encode(raw).decode()
-        item = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
-        same = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
+        with self.assertRaisesRegex(ValidationError, "PDF 内容"):
+            pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
+        self.assertEqual(evidence.pdfs(self.db, rid), [])
+        # The matching Chrome-generated PDF case lives in verify_browser.mjs.
+        with patch.object(pdf_archive, "_validate_pages"):
+            item = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
+            same = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
         self.assertEqual(item["id"], same["id"])
         self.assertEqual(base64.b64decode(pdf_archive.download(self.db, actor=self.op, file_id=item["id"])["dataBase64"]), raw)
         destination = Path(self.tmp.name) / "backup"

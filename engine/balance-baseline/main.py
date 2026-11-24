@@ -104,6 +104,8 @@ def run_recognition(args, resources):
     import cv2
     import numpy as np
     from src.video import metadata, sample_frames, extract_audio
+    from src.offline_models import load_paddleocr
+    load_paddleocr()
     from src.ocr import OCR
     from src.image_io import write_image
     from src.reading_parser import candidates, parse_reading, prefer_reading, attach_current_unit

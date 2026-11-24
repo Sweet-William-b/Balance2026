@@ -142,7 +142,7 @@
     const record = data.record;
     if (record.status !== 'confirmed' && !(record.pdfs || []).length && !(record.revisions || []).length) return null;
     const card = UI.card('正式 PDF 归档与历史版本');
-    card.append(UI.el('p', 'card-note', '另存 PDF 后，在此上传并归档到对应版本。'));
+    card.append(UI.el('p', 'card-note', '请上传从本记录打印页另存的 PDF，系统会核对内容和版本。'));
     if (global.Balance.getSession().role === 'reviewer' && record.status === 'confirmed') {
       const input = UI.el('input'); input.type = 'file'; input.accept = 'application/pdf,.pdf'; input.setAttribute('aria-label', '选择正式 PDF');
       const status = UI.el('p', 'card-note');

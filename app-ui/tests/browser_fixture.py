@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP / "tests"))
 sys.path.insert(0, str(APP))
 from db import connect, bootstrap
 from db.seed_demo import seed_database

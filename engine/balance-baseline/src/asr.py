@@ -7,12 +7,13 @@ def load_model(config, device, project_root):
     model_path = Path(config["model"])
     if not model_path.is_absolute():
         model_path = project_root / model_path
-    if not (model_path / "model.bin").is_file():
-        raise FileNotFoundError(f"ASR model missing: {model_path}. Run scripts/download_asr.py.")
+    missing = [name for name in ("model.bin", "tokenizer.json") if not (model_path / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"ASR model files missing in {model_path}: {', '.join(missing)}")
     ctranslate2.set_random_seed(0)
     return WhisperModel(str(model_path), device=device,
                         compute_type="int8" if device == "cpu" else "float16",
-                        cpu_threads=config["cpu_threads"])
+                        cpu_threads=config["cpu_threads"], local_files_only=True)
 
 
 def segment_record(segment, offset=0):

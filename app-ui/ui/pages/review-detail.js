@@ -53,7 +53,7 @@
     const extra = record.extra || {};
     const result = await UI.modal({
       title: '使用前条件',
-      hint: '四项必须全部填写。清洁/水平正常，内部/外部校正合格或不适用时，当天可使用。',
+      hint: '四项须全部填写。九次测量和外部校验合格、清洁与水平正常，且内部校正合格或不适用时，方可放行。',
       submitText: '保存条件',
       fields: [
         {
@@ -77,10 +77,10 @@
         },
         {
           name: 'outerCalibResult', label: '外部校验', type: 'select',
-          required: true, value: extra.outerCalibResult || 'pass',
+          required: true, value: extra.outerCalibResult || '',
           options: [{ value: 'pass', label: '合格' },
                     { value: 'fail', label: '不合格' },
-                    { value: 'na', label: '不适用' }],
+                    { value: 'na', label: '未完成（不可使用）' }],
         },
         {
           name: 'abnormalNote', label: '异常说明', value: extra.abnormalNote || '',
@@ -140,10 +140,10 @@
         },
         {
           name: 'outerCalibResult', label: '外部校验', type: 'select',
-          value: extra.outerCalibResult || 'pass',
+          value: extra.outerCalibResult || '',
           options: [{ value: 'pass', label: '合格' },
                     { value: 'fail', label: '不合格' },
-                    { value: 'na', label: '不适用' }],
+                    { value: 'na', label: '未完成（不可使用）' }],
         },
         {
           name: 'abnormalNote', label: '异常说明', value: extra.abnormalNote || '',
@@ -373,7 +373,7 @@
       ['内部校正', conditionText(extra.innerCalibResult,
         { pass: '合格', fail: '不合格', na: '不适用' })],
       ['外部校验', conditionText(extra.outerCalibResult,
-        { pass: '合格', fail: '不合格', na: '不适用' })],
+        { pass: '合格', fail: '不合格', na: '未完成（不可使用）' })],
     ]));
     if (extra.abnormalNote) {
       extraCard.append(UI.el('p', 'notice is-warn', `异常说明：${extra.abnormalNote}`));

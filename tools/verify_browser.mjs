@@ -151,6 +151,8 @@ try {
   await navigate(`http://127.0.0.1:18870/print/records/${fixture.confirmed}`);
   await eventually(async () => (await text()).includes('50.00005 g'), '打印页保留换算精度');
   const pdf = await send('Page.printToPDF', { printBackground: false, preferCSSPageSize: true, paperWidth: 8.2677, paperHeight: 11.6929 });
+  await evaluate(`const changed = [...document.querySelectorAll('td.value')].find(n => n.textContent.includes('50000.05')); changed.textContent = changed.textContent.replace('50000.05', '50000.06');`);
+  const wrong = await send('Page.printToPDF', { printBackground: false, preferCSSPageSize: true });
   const pdfPath = path.join(folder, 'formal-record.pdf'); writeFileSync(pdfPath, Buffer.from(pdf.data, 'base64')); checks.push('Chrome 实际保存正式 PDF');
   await shot('print-page');
   await navigate(`http://127.0.0.1:18870/#/review/records/${fixture.confirmed}`);
@@ -160,6 +162,12 @@ try {
   const documentNode = await send('DOM.getDocument'); const inputNode = await send('DOM.querySelector', { nodeId: documentNode.root.nodeId, selector: 'input[type=file]' });
   await send('DOM.setFileInputFiles', { nodeId: inputNode.nodeId, files: [pdfPath] });
   const current = await evaluate(`fetch('/api/records/${fixture.confirmed}').then(r=>r.json())`);
+  const mismatch = await evaluate(`fetch('/api/records/${fixture.confirmed}/pdfs', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(${JSON.stringify({versionNo: current.record.versionNo, dataBase64: wrong.data})}),
+  }).then(r => r.json())`);
+  assert(mismatch.message.includes('PDF 内容与当前确认版本不一致'));
+  checks.push('拒绝仅修改一个示值的 PDF');
   await click(`归档到 v${current.record.versionNo}`);
   await eventually(() => evaluate(`fetch('/api/records/${fixture.confirmed}').then(r=>r.json()).then(d => d.record.pdfs.length > 0)`), 'PDF 已持久化');
   await eventually(() => evaluate('[...document.querySelectorAll("summary")].some(n => n.textContent.includes("正式 PDF") && /份 PDF/.test(n.textContent))'), '归档计数更新');

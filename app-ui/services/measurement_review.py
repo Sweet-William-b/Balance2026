@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from db import new_id, now_iso
 from models import evidence, verification as vm
-from . import audit
+from . import audit, media
 from .errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 
 
@@ -99,7 +99,7 @@ def tail_measurement_candidate(context):
             "display_reading_timestamp": tail["timestamp"]}
 
 
-def validate_record(db, record):
+def validate_record(db, record, *, check_video=True):
     rows = vm.measurements_of(db, record["id"])
     snapshot = vm.snapshot_of(db, record["id"])
     if not snapshot or len(rows) != 9:
@@ -123,6 +123,10 @@ def validate_record(db, record):
     offsets = [r.get("video_offset_sec") for r in rows]
     if any(t is None for t in offsets) or len(set(offsets)) != 9:
         raise ConflictError("九次测量必须对应不同的视频取值位置")
+    if check_video:
+        duration = media.record_video_duration(db, record["id"])
+        if duration is not None and any(not 0 <= t < duration for t in offsets):
+            raise ConflictError("有测量位置超出原视频时长，请重新定位后再提交或确认")
     from .verification import _overall
     if _overall([r["judgement"] for r in rows]) != record["overall_result"]:
         raise ConflictError("总体结论与逐次判定不一致")
@@ -137,6 +141,7 @@ def clean_edits(db, record, edits, actor, reason):
     snapshot = vm.snapshot_of(db, record["id"])
     weights = vm.snapshot_weights_of(db, snapshot["id"]) if snapshot else []
     weights = sorted(weights, key=lambda w: float(w["nominal_g"]), reverse=True)
+    duration = media.record_video_duration(db, record["id"])
     seen, cleaned = set(), []
     for edit in edits:
         if not isinstance(edit, dict):
@@ -170,6 +175,10 @@ def clean_edits(db, record, edits, actor, reason):
                 raise ValueError()
         except (ValueError, TypeError, InvalidOperation):
             raise ValidationError(f"第 {seq} 次视频位置须为 0 至 86400 秒，请定位原画面")
+        if edit.get("retake") is True and duration is None:
+            raise ValidationError("重测须关联原视频，才能核对替换位置")
+        if duration is not None and float(offset) >= duration:
+            raise ValidationError(f"第 {seq} 次位置超出原视频时长（{duration:.3f} 秒），请重新定位")
         measured = edit.get("measuredAt", (old or {}).get("measured_at"))
         try:
             if record.get("video_started_at"):
@@ -225,7 +234,7 @@ def apply_edits(db, record, cleaned):
     rows = vm.measurements_of(db, record["id"])
     result = _overall([r["judgement"] for r in rows]) if len(rows) == 9 else None
     vm.set_results(db, record["id"], overall_result=result,
-                   release_status="unusable" if result == "fail" else compute_release_status(vm.extra_of(db, record["id"])))
+                   release_status=compute_release_status(vm.extra_of(db, record["id"]), result))
 
 
 def edit_measurements(db, *, actor, record_id, edits, reason, expected_version, client_ip=None):
