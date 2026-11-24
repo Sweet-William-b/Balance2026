@@ -112,8 +112,8 @@
           .sort((a, b) => Number(b.maxValueG) - Number(a.maxValueG))
           .forEach((range) => {
             ranges.append(UI.el('div', 'range-line',
-              `${num(range.maxValueG, 3)} g · d ${num(range.divisionMg, 3)} mg`
-              + ` · ±${num(range.tolerancePct, 3)}%`));
+              `${num(range.maxValueG)} g · d ${num(range.divisionMg)} mg`
+              + ` · ±${num(range.tolerancePct)}%`));
           });
       }
       tr.append(ranges);
@@ -150,9 +150,10 @@
   }
 
   function num(value, digits) {
+    if (value == null || value === '') return '—';
     const number = Number(value);
-    if (!isFinite(number)) return '—';
-    return String(Number(number.toFixed(digits === undefined ? 3 : digits)));
+    if (!Number.isFinite(number)) return '—';
+    return digits === undefined ? String(number) : String(Number(number.toFixed(digits)));
   }
 
   function parsePositive(text, label, fallback) {
@@ -293,14 +294,17 @@
       { name: 'note', label: '备注', value: editing ? (balance.note || '') : '' },
       {
         name: 'r1Max', label: '量程 1 · Max (g)', required: true, type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].maxValueG : '',
       },
       {
         name: 'r1Div', label: '量程 1 · d (mg)', required: true, type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].divisionMg : '',
       },
       {
         name: 'r1Tol', label: '量程 1 · 容差 (%)', type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].tolerancePct : 0.05,
       },
       {
@@ -317,15 +321,18 @@
       },
       {
         name: 'r2Max', label: '量程 2 · Max (g)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].maxValueG : '',
         hint: '双量程才需要填写；单量程留空',
       },
       {
         name: 'r2Div', label: '量程 2 · d (mg)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].divisionMg : '',
       },
       {
         name: 'r2Tol', label: '量程 2 · 容差 (%)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].tolerancePct : '',
       },
       {

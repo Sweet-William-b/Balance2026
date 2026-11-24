@@ -93,7 +93,18 @@ if __name__ == "__main__":
                       ("standard_value", "standard_unit", "measurement_index", "event_timestamp",
                        "reason", "reason_message", "unmatched_diagnostics")}
                      for measurement in result["measurements"] if measurement["status"] != "matched"]
+        metrics = result["metrics"]
+        mode = result.get("recognition_mode") or ("speech_events" if metrics["speech_events"] else "visual_candidates")
+        candidates = result.get("visual_candidates", [])
+        if mode == "visual_candidates":
+            outcome = f"稳定视觉候选 {len(candidates)} 段"
+            if result.get("unconfirmed_tail"):
+                outcome += "，片尾另有未确认读数"
+        else:
+            outcome = f"称量事件匹配 {metrics['matched_events']}/{metrics['speech_events']}"
         summary.append({"video": video.name, "output": str(destination.resolve()),
+                        "recognition_mode": mode, "visual_candidate_count": len(candidates),
+                        "unconfirmed_tail": result.get("unconfirmed_tail"),
                         "balance_id": result["balance_id"], "operator_id": result["operator_id"],
                         "warnings": result["warnings"], "unmatched_measurements": unmatched,
                         **result["metrics"]})
@@ -101,7 +112,7 @@ if __name__ == "__main__":
         (args.output / f"summary_{args.device}.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[{label}] 完成，耗时 {time.perf_counter() - video_started:.1f} 秒；"
-              f"称量事件匹配 {result['metrics']['matched_events']}/{result['metrics']['speech_events']}。\n"
+              f"{outcome}。\n"
               f"结果：{(destination / 'result.json').resolve()}", flush=True)
         for measurement in unmatched:
             timestamp = measurement["event_timestamp"]

@@ -76,7 +76,7 @@ def upload_task(request: Request, handler) -> tuple[int, dict]:
 def create_local(request: Request) -> tuple[int, dict]:
     """网页本地文件任务：只允许本机调用，避免远程传路径读服务器文件。"""
     guard.require(request, "task:create")
-    if not request.is_local:
+    if not (request.is_local or request.is_same_host):
         raise ValidationError("本地文件任务只能在本机创建")
 
     task, _created = tasks_service.create_local_task(
@@ -120,6 +120,13 @@ def finalize(request: Request) -> tuple[int, dict]:
             "video_start_time", label="video_start_time"),
     )
     return 200, payload
+
+
+def cancel(request: Request) -> tuple[int, dict]:
+    guard.require(request, "task:create")
+    payload = tasks_service.cancel_task(request.db, actor=request.actor,
+                                        task_id=request.path_param("id"))
+    return (202 if payload.get("cancel_requested") else 200), payload
 
 
 def requires_multipart(request: Request) -> tuple[int, dict]:

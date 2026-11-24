@@ -9,6 +9,8 @@ from db import SQLiteDatabase, now_iso
 STATUSES = ("queued", "processing", "completed", "failed")
 STAGES = ("queued", "preprocessing", "recognizing", "evaluating",
           "saving", "completed", "failed")
+CANCEL_REQUESTED = "TASK_CANCEL_REQUESTED"
+CANCELLED = "TASK_CANCELLED"
 
 _SELECT = (
     "SELECT t.*, b.serial_no AS balance_serial, b.model AS balance_model, "
@@ -100,7 +102,8 @@ def update_progress(
 ) -> None:
     db.execute(
         "UPDATE recognition_task SET stage = ?, progress_percent = ?, "
-        "message = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
+        "message = ?, updated_at = ? WHERE id = ? AND status = 'processing' "
+        "AND COALESCE(error_code, '') <> 'TASK_CANCEL_REQUESTED'",
         (stage, progress_percent, message, now_iso(), task_id))
 
 
@@ -109,7 +112,8 @@ def mark_completed(db: SQLiteDatabase, task_id: str, *, record_id: str) -> None:
     db.execute(
         "UPDATE recognition_task SET status = 'completed', stage = 'completed', "
         "progress_percent = 100, message = '处理完成', record_id = ?, "
-        "finished_at = ?, updated_at = ? WHERE id = ?",
+        "finished_at = ?, updated_at = ? WHERE id = ? "
+        "AND COALESCE(error_code, '') NOT IN ('TASK_CANCEL_REQUESTED','TASK_CANCELLED')",
         (record_id, at, at, task_id))
 
 
@@ -119,7 +123,8 @@ def mark_awaiting_time(db: SQLiteDatabase, task_id: str) -> None:
     db.execute(
         "UPDATE recognition_task SET status = 'completed', stage = 'completed', "
         "progress_percent = 100, message = '请填写视频拍摄开始时间', "
-        "record_id = NULL, finished_at = ?, updated_at = ? WHERE id = ?",
+        "record_id = NULL, finished_at = ?, updated_at = ? WHERE id = ? "
+        "AND COALESCE(error_code, '') NOT IN ('TASK_CANCEL_REQUESTED','TASK_CANCELLED')",
         (at, at, task_id))
 
 
@@ -149,8 +154,23 @@ def mark_failed(db: SQLiteDatabase, task_id: str, *,
     db.execute(
         "UPDATE recognition_task SET status = 'failed', stage = 'failed', "
         "error_code = ?, error_message = ?, message = ?, finished_at = ?, "
-        "updated_at = ? WHERE id = ?",
+        "updated_at = ? WHERE id = ? "
+        "AND COALESCE(error_code, '') NOT IN ('TASK_CANCEL_REQUESTED','TASK_CANCELLED')",
         (code, message, message, at, at, task_id))
+
+
+def request_cancel(db: SQLiteDatabase, task_id: str) -> None:
+    db.execute("UPDATE recognition_task SET error_code=?, message='正在中止识别', updated_at=? "
+               "WHERE id=? AND status='processing' AND record_id IS NULL",
+               (CANCEL_REQUESTED, now_iso(), task_id))
+
+
+def mark_cancelled(db: SQLiteDatabase, task_id: str) -> None:
+    at = now_iso()
+    db.execute("UPDATE recognition_task SET status='failed', stage='failed', error_code=?, "
+               "error_message='任务已由校验人员中止', message='已中止', finished_at=?, updated_at=? "
+               "WHERE id=? AND status IN ('queued','processing') AND record_id IS NULL",
+               (CANCELLED, at, at, task_id))
 
 
 def recover_processing(db: SQLiteDatabase) -> int:

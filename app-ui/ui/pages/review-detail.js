@@ -20,6 +20,7 @@
 
   function mount(root, context) {
     const recordId = context && context.param;
+    root.dataset.recordId = recordId || '';
     UI.clear(root);
 
     if (!recordId) {
@@ -32,13 +33,16 @@
   }
 
   async function load(root, recordId) {
+    if (root.dataset.recordId !== recordId) return;
     UI.clear(root);
     root.append(UI.el('p', 'card-note', '正在加载记录……'));
 
     try {
       const data = await UI.api(`/api/records/${encodeURIComponent(recordId)}`);
+      if (root.dataset.recordId !== recordId) return;
       render(root, recordId, data);
     } catch (err) {
+      if (root.dataset.recordId !== recordId) return;
       UI.clear(root);
       root.append(UI.pageHead('校验记录', '记录加载失败。'));
       root.append(UI.el('p', 'notice is-error', `加载失败：${err.message}`));
@@ -238,6 +242,26 @@
     }
   }
 
+  async function verifyOperator(root, record) {
+    const options = [{ value: '', label: '请选择实际校验人员' },
+      ...record.operatorIdentityOptions.map(person => ({
+        value: person.id, label: `${person.name} · ${person.employeeNo}`,
+      }))];
+    const saved = await UI.modal({
+      title: '人工核验人员',
+      hint: '请回看原录像并选择实际校验人员，填写判断依据。所选人员须与登录人员一致。',
+      fields: [
+        { name: 'operatorId', label: '实际校验人员', type: 'select', options, required: true },
+        { name: 'reason', label: '核验依据', type: 'textarea', required: true },
+      ],
+      submitText: '保存核验',
+      onSubmit: values => UI.api(`/api/records/${encodeURIComponent(record.id)}/operator-verification`, {
+        method: 'POST', body: { ...values, versionNo: record.versionNo },
+      }),
+    });
+    if (saved) await load(root, record.id);
+  }
+
   function render(root, recordId, data) {
     const { record, measurements, groups } = data;
     UI.clear(root);
@@ -250,8 +274,10 @@
     const currentUserId = (global.Balance.getSession().user || {}).id;
     const isOwner = Boolean(record.operator && record.operator.id === currentUserId);
     const canReview = role === 'reviewer' && record.status === 'pending_review';
+    const identityPending = record.operatorIdentityStatus === 'unverified' && !record.operatorIdentityReview;
     const canSubmit = isOwner && role === 'operator'
       && ['draft', 'rejected'].includes(record.status)
+      && !identityPending
       && measurements.length === 9
       && !measurements.some(m => m.needsReview)
       && Boolean(record.overallResult);
@@ -278,7 +304,8 @@
       actions.append(UI.button('提交复核', {
         variant: 'btn-primary',
         disabled: !canSubmit,
-        title: canSubmit ? '' : '九次测量不齐或总体结论未确定，不能提交',
+        title: identityPending ? '请先完成人工人员核验'
+          : canSubmit ? '' : '请补齐并核对九次测量',
         onClick: () => submitOwn(root, recordId, record),
       }));
     }
@@ -316,9 +343,20 @@
     if (record.operatorIdentityStatus === 'matched') {
       const verified = UI.el('span', 'identity-note', `人员已核验 · ${record.videoOperatorNo || '—'}`);
       infoCard.append(verified);
-    } else if (record.operatorIdentityStatus === 'unverified') {
+    } else if (record.operatorIdentityReview) {
+      const review = record.operatorIdentityReview;
+      infoCard.append(UI.el('p', 'identity-note',
+        `人员已人工核验 · ${review.operatorName}（${review.employeeNo}） · ${UI.fmtDateTime(review.reviewedAt)} · ${review.reason}`));
+    } else if (identityPending) {
       infoCard.append(UI.el('p', 'notice is-warn',
-        '人员核验：未核验（视频开头 30 秒未识别到人员编号）'));
+        '视频开头 30 秒未识别到人员编号。提交前请回看录像并人工核验人员。'));
+      if (isOwner && role === 'operator' && ['draft', 'rejected'].includes(record.status)) {
+        if (record.operatorIdentityOptions?.some(person => person.id === currentUserId)) {
+          infoCard.append(UI.button('人工核验人员', { onClick: () => verifyOperator(root, record) }));
+        } else {
+          infoCard.append(UI.el('p', 'notice is-warn', '请先联系管理员为本账号配置有效的校验人员编号。'));
+        }
+      }
     }
     root.append(infoCard);
     const workspace = UI.el('div', 'record-workspace');
@@ -361,10 +399,37 @@
     const evidence = Review.evidenceBar(record, measurements);
     const videoEl = evidence.querySelector('video');
     evidenceCard.append(evidence);
+    const recognition = record.recognitionEvidence || {};
+    const tail = recognition.unconfirmed_tail;
+    if (tail) {
+      const unit = tail.display_unit || '单位待核对';
+      evidenceCard.append(UI.el('p', 'notice is-warn',
+        `片尾观察 ${tail.display_value} ${unit}，稳定证据不足，请核对原录像。`));
+      if (videoEl && Number.isFinite(tail.timestamp)) {
+        evidenceCard.append(UI.button('定位片尾观察', {
+          onClick: () => { videoEl.currentTime = tail.timestamp; },
+        }));
+      }
+    }
     support.append(evidenceCard);
 
     /* ── 测量与判定 ───────────────────────────────────────────── */
     const measureCard = UI.card('测量与判定');
+    const prefilledCount = measurements.filter(item => item.isPrefilled).length;
+    if (prefilledCount || recognition.recognition_mode === 'visual_candidates') {
+      measureCard.append(UI.el('p', 'notice is-warn',
+        prefilledCount ? `已按冻结台账预填 ${prefilledCount} 条视觉示值，请逐次核对砝码组、称量次序和示值后保存。`
+          : `无称量语音事件，已保留 ${(record.visualCandidates || []).length} 个视觉稳定候选，请逐次核对砝码组和称量次序。`));
+    }
+    const recognitionWarnings = {
+      speech_visual_evidence_count_mismatch: '语音事件与视觉候选数量不同，请核对每次称量的关联。',
+      visual_candidate_independence_not_proven: '部分视觉候选的独立称量次数尚未证实，请结合录像核对。',
+    };
+    (recognition.warnings || []).forEach((warning) => {
+      if (recognitionWarnings[warning]) {
+        measureCard.append(UI.el('p', 'notice is-warn', recognitionWarnings[warning]));
+      }
+    });
     measureCard.append(Review.measurementTable(groups, videoEl));
     workspace.append(measureCard, support);
     root.append(workspace);

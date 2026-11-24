@@ -5,12 +5,14 @@ def transcribe(audio, config, device, project_root):
     import time
     started = time.perf_counter()
     print("[ASR] 加载 Whisper 依赖和本地模型……", flush=True)
+    import ctranslate2
     from faster_whisper import WhisperModel
     model_path = Path(config["model"])
     if not model_path.is_absolute():
         model_path = project_root / model_path
     if not (model_path / "model.bin").is_file():
         raise FileNotFoundError(f"ASR model missing: {model_path}. Run scripts/download_asr.py.")
+    ctranslate2.set_random_seed(0)
     model = WhisperModel(str(model_path), device=device,
                          compute_type="int8" if device == "cpu" else "float16",
                          cpu_threads=config["cpu_threads"])

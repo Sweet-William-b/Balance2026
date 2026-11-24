@@ -33,6 +33,8 @@ class Request:
     actor: dict | None = None
     #: 手机接口的请求标识（协议错误体里要回传）；旧接口为空串
     request_id: str = ""
+    #: 同机访问，包括通过服务电脑自身的局域网地址发起请求。
+    is_same_host: bool = False
 
     # -- 参数读取 ------------------------------------------------------- #
     def q(self, name: str, default: str | None = None) -> str | None:

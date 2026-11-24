@@ -3,16 +3,39 @@ video:
   sample_fps: 3.0
   # Only slow full-frame scans while IDs, ROI, and recent numeric evidence are valid.
   tracked_global_interval_seconds: 10.0
+  # Keep periodic identity discovery after the initial dense search.
+  identity_scan_seconds: 30.0
   scene_change_threshold: 8.0
 ocr:
   detection_model: PP-OCRv5_mobile_det
   recognition_model: PP-OCRv5_mobile_rec
   roi_recognition_model: en_PP-OCRv3_mobile_rec
   cpu_threads: 4
+  # Restrict only the OCR process on supported Windows hybrid CPUs.
+  prefer_performance_cores: true
   enable_mkldnn: true
   min_confidence: 0.5
   unit_min_confidence: 0.3
   roi_scale: 2.0
+  # Large integer-shaped LCD proposals may hide decimal points at full-frame scale.
+  # Tight/native crops and current-pixel retries never insert decimal points/units.
+  compact_display_recovery: true
+  # Re-read faint decimal points in difficult compact LCD footage on CPU.
+  compact_decimal_retry: true
+  integer_proposal_min_digits: 4
+  compact_display_min_height: 24
+  compact_max_short_side: 400
+  compact_probe_samples: 2
+  compact_bold_kernel: 2
+  compact_sharpen_amount: 1.0
+  compact_sharpen_sigma: 1.0
+  compact_retry_modes:
+    - [color, 1.0]
+    - [sharp, 1.0]
+    - [color, 2.0]
+    - [gray, 3.0]
+    - [bold, 3.0]
+    - [threshold, 2.0]
   unit_memory_seconds: 2.0
   fallback_interval_seconds: 1.0
   # Reuse geometry only; recognize current pixels at every 3 FPS sample.
@@ -33,6 +56,7 @@ locator:
   association_iou: 0.2
   lost_seconds: 5.0
   switch_margin: 5.0
+  unitless_hit_cap: 3
   right_padding: 0.65
   preserve_extent: true
 identity:
@@ -41,6 +65,7 @@ identity:
   patterns:
     balance_id:
       - '(?<![A-Z0-9])F\d{2,8}(?![A-Z0-9])'
+      - '(?<![A-Z0-9])R\d{6}[A-Z](?![A-Z0-9])'
     operator_id:
       - '(?<![A-Z0-9])JY\d{2,8}(?![A-Z0-9])'
       - '(?<![A-Z0-9])(?:GY|RY|YG|OP)\d{2,8}(?![A-Z0-9])'

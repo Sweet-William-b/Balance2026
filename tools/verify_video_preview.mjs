@@ -64,6 +64,11 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:1366,height:900,deviceScaleFactor:1,mobile:false});
   await login('operator');await evaluate("location.hash='#/workbench/new'");
   await eventually(()=>evaluate('!!document.querySelector("#btn-pick")?.getClientRects().length'),'新建校验');
+  assert(await evaluate(`['f-operator','f-department','f-balance','f-weights','f-date','f-time'].every(id => {
+    const field = document.getElementById(id);
+    return field.getClientRects().length && field.readOnly && field.value === '—';
+  })`));
+  checks.push('识别前校验信息字段可见，值为占位符');
   await click('选择视频');
   await eventually(()=>evaluate('document.querySelector("#video-preview").readyState>=2'),'选中视频可解码');
   assert(await evaluate('document.querySelector("#video-preview").controls'));
@@ -85,6 +90,12 @@ try {
   const py=`import sys;sys.path.insert(0,${JSON.stringify(path.join(root,'app-ui'))});from db import connect;db=connect(${JSON.stringify(path.join(folder,'balance.db'))});db.execute("UPDATE recognition_task SET status='processing', stage='recognizing', progress_percent=30 WHERE id=?",(${JSON.stringify(taskId)},));db.close_all()`;
   execFileSync(path.join(root,'python/python.exe'),['-X','utf8','-c',py],{windowsHide:true});
   await eventually(()=>evaluate('document.querySelector("#percent").textContent.includes("30")'),'识别进度轮询');
+  assert(await evaluate(`['f-operator','f-department','f-balance','f-weights','f-date','f-time'].every(id => {
+    const field = document.getElementById(id);
+    return field.getClientRects().length && field.value === '—';
+  })`));
+  await shot('info-fields-before-recognition');
+  checks.push('排队及识别中保留校验信息字段和空值');
   await evaluate('document.querySelector("#video-preview").play()');
   const before=await evaluate('document.querySelector("#video-preview").currentTime');
   await sleep(1800);
@@ -102,6 +113,104 @@ try {
   await send('Page.reload', { ignoreCache: true });
   await eventually(()=>evaluate('document.querySelector("#video-preview")?.readyState>=2 && document.querySelector("#video-preview").getAttribute("src").startsWith("/api/tasks/")'),'刷新后从任务恢复播放器');
   checks.push('刷新后通过持久化任务地址恢复预览');
+  const ownerId = await evaluate('window.Balance.getSession().user.id');
+  const savedTask = await evaluate('readTaskState()');
+  assert.equal(savedTask.userId, ownerId);
+  await evaluate('saveDraft()');
+  assert.equal(await evaluate('readDraft().userId'), ownerId);
+  await evaluate(`localStorage.removeItem('balance-jiaoyan-task:' + ${JSON.stringify(ownerId)});
+    localStorage.setItem('balance-jiaoyan-task', JSON.stringify(${JSON.stringify({ id: taskId, startedAt: savedTask.startedAt, video: savedTask.video })}));`);
+  await send('Page.reload', { ignoreCache: true });
+  await eventually(() => evaluate(`readTaskState()?.userId === ${JSON.stringify(ownerId)} && STATE.taskId === ${JSON.stringify(taskId)}`), '本人旧任务缓存迁移');
+  assert.equal(await evaluate(`localStorage.getItem('balance-jiaoyan-task')`), null);
+  checks.push('旧版本人任务先校验归属，再迁移到账号缓存');
+  await evaluate(`fetch('/api/logout', { method: 'POST' })`);
+  await login('operator2');
+  await evaluate(`location.hash='#/workbench/new'`);
+  assert.equal(await evaluate('STATE.taskId'), null);
+  assert.equal(await evaluate('STATE.video'), null);
+  assert.equal(await evaluate('readDraft()'), null);
+  assert.equal(await evaluate('document.querySelector("#video-preview").getAttribute("src")'), null);
+  assert.equal(await evaluate(`fetch('/api/v1/tasks/${taskId}').then(r => r.status)`), 404);
+  assert.equal(await evaluate(`fetch('/api/tasks/${taskId}/video').then(r => r.status)`), 403);
+  assert(!(await evaluate(`fetch('/api/v1/tasks').then(r => r.json()).then(d => d.items.map(t => t.task_id))`)).includes(taskId));
+  checks.push('第二检验人员不恢复第一人的视频，后台任务和任务录像拒绝越权');
+  await evaluate(`localStorage.setItem('balance-jiaoyan-task', JSON.stringify(${JSON.stringify({ id: taskId, startedAt: savedTask.startedAt, video: savedTask.video })}));
+    localStorage.setItem('balance-jiaoyan-draft', JSON.stringify({ videoName: 'PRIVATE-LEGACY-VIDEO.mp4' }));`);
+  await send('Page.reload', { ignoreCache: true });
+  await eventually(() => evaluate(`!!window.Balance?.getSession().user && localStorage.getItem('balance-jiaoyan-task') === null`), '清理其他账号的旧缓存');
+  assert.equal(await evaluate('STATE.video'), null);
+  assert(!(await text()).includes('PRIVATE-LEGACY-VIDEO'));
+  assert(!(await text()).includes('无法获取任务进度'));
+  checks.push('其他账号的旧版任务与无归属草稿不展示视频信息');
+  await click('选择视频');
+  await eventually(() => evaluate('document.querySelector("#video-preview").readyState>=2'), '第二人的视频预览');
+  await click('开始识别');
+  await eventually(() => evaluate('!!STATE.taskId'), '第二人的任务');
+  const secondTaskId = await evaluate('STATE.taskId');
+  assert.notEqual(secondTaskId, taskId);
+  await evaluate(`fetch('/api/logout', { method: 'POST' })`);
+  await login('operator');
+  await eventually(() => evaluate(`STATE.taskId === ${JSON.stringify(taskId)}`), '第一人登录后恢复自己的任务');
+  assert.equal(await evaluate('readDraft().userId'), ownerId);
+  checks.push('账号分别保存任务，切回第一人可恢复本人任务和草稿');
+  const accountPage = await (await fetch(`http://127.0.0.1:${port}/json/new?http://127.0.0.1:18870/`, { method: 'PUT' })).json();
+  const accountSocket = new WebSocket(accountPage.webSocketDebuggerUrl);
+  await new Promise(resolve => accountSocket.addEventListener('open', resolve, { once: true }));
+  let accountCommandId = 0;
+  function accountEvaluate(expression) {
+    const id = ++accountCommandId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        accountSocket.removeEventListener('message', receive);
+        reject(new Error('Second tab evaluation timed out'));
+      }, 10000);
+      function receive(event) {
+        const message = JSON.parse(event.data);
+        if (message.id !== id) return;
+        clearTimeout(timer);
+        accountSocket.removeEventListener('message', receive);
+        if (message.error || message.result?.exceptionDetails) {
+          reject(new Error(JSON.stringify(message)));
+        } else {
+          resolve(message.result.result.value);
+        }
+      }
+      accountSocket.addEventListener('message', receive);
+      accountSocket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+    });
+  }
+  try {
+    await eventually(() => accountEvaluate(`document.readyState === 'complete' && !!window.Balance?.getSession().user?.id`), '第二标签页');
+    await accountEvaluate(`fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ loginName: 'operator2', password: 'Balance2026' }) }).then(r => { if (!r.ok) throw Error('login failed'); return true; })`);
+    await accountEvaluate(`location.reload()`);
+    await eventually(() => evaluate(`!!window.Balance?.getSession().user?.id && window.Balance.getSession().user.id !== ${JSON.stringify(ownerId)} && STATE.taskId === ${JSON.stringify(secondTaskId)}`), '旧标签页切换到新账号自己的任务');
+  } finally {
+    accountSocket.close();
+  }
+  assert((await evaluate('document.querySelector("#video-preview").getAttribute("src")')).includes(secondTaskId));
+  checks.push('其他标签页切换账号时，旧标签页清理视频和轮询');
+  await evaluate(`location.hash='#/workbench/new'`);
+  await eventually(() => evaluate(`!!document.querySelector('#btn-stop').getClientRects().length && !document.querySelector('#btn-stop').disabled`), '显示中止按钮');
+  await click('中止');
+  await eventually(() => evaluate(`STATE.phase === 'stopped' && !STATE.running`), '排队任务中止');
+  assert.equal(await evaluate(`fetch('/api/v1/tasks/${secondTaskId}').then(r=>r.json()).then(d=>d.error.code)`), 'TASK_CANCELLED');
+  assert(await evaluate(`document.querySelector('#btn-stop').classList.contains('is-hidden')`));
+  assert.equal(await evaluate(`fetch('/api/v1/tasks/${taskId}/cancel', { method:'POST', headers:{'Content-Type':'application/json'}, body:'{}' }).then(r=>r.status)`), 404);
+  checks.push('中止按钮取消本人排队任务，并拒绝中止他人任务');
+  await evaluate(`fetch('/api/logout', { method:'POST' })`);
+  await login('operator');
+  await evaluate(`location.hash='#/workbench/new'`);
+  await eventually(() => evaluate(`STATE.taskId === ${JSON.stringify(taskId)} && STATE.running`), '本人处理中任务恢复');
+  await click('中止');
+  await eventually(() => evaluate(`document.querySelector('#btn-stop').textContent.includes('正在中止')`), '处理中任务提交中止请求');
+  const cancelScript = `import sys;sys.path.insert(0,${JSON.stringify(path.join(root,'app-ui'))});from db import connect;from models import tasks;db=connect(${JSON.stringify(path.join(folder,'balance.db'))});tasks.mark_cancelled(db,${JSON.stringify(taskId)});db.close_all()`;
+  execFileSync(path.join(root,'python/python.exe'),['-X','utf8','-c',cancelScript],{windowsHide:true});
+  await eventually(() => evaluate(`STATE.phase === 'stopped' && !STATE.running`), '处理任务停止后恢复界面');
+  await evaluate('window.confirm = () => true');
+  await click('退出登录');
+  await eventually(() => evaluate(`location.pathname === '/login.html' && !!document.querySelector('#form-login')`), '中止后正常退出登录');
+  checks.push('处理中任务可申请中止，收到停止状态后可退出登录');
   assert.equal(errors.length,0,JSON.stringify(errors));
   writeFileSync(path.join(folder,'preview-browser-results.json'),JSON.stringify({ok:true,checks,taskId,errors},null,2));
   console.log(JSON.stringify({ok:true,checks}));

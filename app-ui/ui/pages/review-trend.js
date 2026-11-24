@@ -29,11 +29,21 @@
     const plot = UI.el('div', 'trend-plot'); chart.append(plot);
     let requestId = 0;
     let disposed = false;
+    const queryButton = UI.button('查询', { variant: 'btn-primary', disabled: true, onClick: load });
+    function showLoading(text) {
+      summary.textContent = '';
+      UI.clear(plot);
+      const status = UI.el('p', 'card-note', text);
+      status.setAttribute('role', 'status');
+      plot.append(status);
+    }
     async function load() {
+      if (queryButton.disabled) return;
       const id = ++requestId;
       summary.textContent = '';
       UI.clear(plot);
       if (!nominal.input.value) { plot.append(UI.el('p', 'card-note', '该天平尚无已确认历史数据。')); return; }
+      showLoading('正在查询历史测量…');
       try {
         const params = new URLSearchParams({ balance: balance.input.value, nominal: nominal.input.value, since: since.input.value, until: until.input.value });
         const data = await UI.api(`/api/records/trend?${params}`);
@@ -41,33 +51,48 @@
         UI.clear(plot);
         summary.textContent = `${data.stats.records} 条记录 · ${data.points.length} 次测量${data.stats.outliers ? ' · ' + data.stats.outliers + ' 次超差' : ''}`;
         draw(plot, data, series.input.value);
-      } catch (err) { if (id === requestId) { UI.clear(plot); plot.append(UI.el('p', 'notice is-error', err.message)); } }
+      } catch (err) { if (id === requestId && !disposed) { UI.clear(plot); plot.append(UI.el('p', 'notice is-error', err.message)); } }
     }
     async function loadNominals() {
       const id = ++requestId;
+      queryButton.disabled = true;
+      nominal.input.disabled = true;
+      UI.clear(nominal.input);
+      showLoading('正在加载该天平的砝码标称值…');
       try {
         const data = await UI.api(`/api/records/nominals?balance=${encodeURIComponent(balance.input.value)}`);
         if (id !== requestId || disposed) return;
-        UI.clear(nominal.input);
         (data.nominals || []).forEach(value => {
           const n = typeof value === 'object' ? value.nominalG : value;
           const option = UI.el('option', null, `${n} g`); option.value = n; nominal.input.append(option);
         });
+        queryButton.disabled = false;
+        nominal.input.disabled = false;
         await load();
-      } catch (err) { UI.clear(plot); plot.append(UI.el('p', 'notice is-error', err.message)); }
+      } catch (err) {
+        if (id !== requestId || disposed) return;
+        UI.clear(plot);
+        plot.append(UI.el('p', 'notice is-error', err.message),
+          UI.button('重新加载砝码标称值', { onClick: loadNominals }));
+      }
     }
-    form.append(balance.wrap, since.wrap, until.wrap, nominal.wrap, series.wrap,
-      UI.button('查询', { variant: 'btn-primary', onClick: load }));
+    form.append(balance.wrap, since.wrap, until.wrap, nominal.wrap, series.wrap, queryButton);
     form.addEventListener('submit', event => { event.preventDefault(); load(); });
     balance.input.addEventListener('change', loadNominals);
     nominal.input.addEventListener('change', load);
     series.input.addEventListener('change', load);
     root.append(form, chart);
+    showLoading('正在加载天平台账…');
     UI.api('/api/record-options').then(data => {
+      if (disposed) return;
       (data.balances || []).forEach(b => { const o = UI.el('option', null, b.serialNo || b.serial_no); o.value = b.id; balance.input.append(o); });
       if (balance.input.value) loadNominals();
-      else plot.append(UI.el('p', 'card-note', '尚无天平台账。'));
-    }).catch(err => plot.append(UI.el('p', 'notice is-error', err.message)));
+      else { UI.clear(plot); plot.append(UI.el('p', 'card-note', '尚无天平台账。')); }
+    }).catch(err => {
+      if (disposed) return;
+      UI.clear(plot);
+      plot.append(UI.el('p', 'notice is-error', err.message));
+    });
     return () => { disposed = true; requestId += 1; };
   }
   function draw(box, data, series) {

@@ -149,6 +149,14 @@ def submit(request: Request) -> tuple[int, dict]:
     return 200, {"ok": True, **payload}
 
 
+def verify_operator(request: Request) -> tuple[int, dict]:
+    payload = verification_service.verify_operator_manually(
+        request.db, actor=request.actor, record_id=request.path_param("id"),
+        operator_id=request.get("operatorId"), reason=request.get("reason"),
+        expected_version=request.get("versionNo"), client_ip=request.client_ip)
+    return 200, {"ok": True, **payload}
+
+
 def confirm(request: Request) -> tuple[int, dict]:
     payload = verification_service.confirm_record(
         request.db, actor=request.actor, record_id=request.path_param("id"),

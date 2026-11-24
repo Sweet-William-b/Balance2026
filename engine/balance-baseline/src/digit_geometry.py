@@ -55,3 +55,69 @@ def complete_numeric_polygon(image, polygon, config):
                         [float(c), float(d)], [float(a), float(d)]],
             "extra_digit_boxes": [[int(value) for value in box] for box in included],
             "extra_digit_count": len(included)}
+
+
+def decimal_retry_crops(frame, roi, scale, number_bbox, polygon, digit_count):
+    """Prepare independent current-pixel views only for an isolated dot between digits."""
+    box = np.asarray(number_bbox) / scale + np.tile(roi[:2], 2)
+    if polygon is not None:
+        points = np.asarray(polygon, dtype=np.float32) / scale + np.float32(roi[:2])
+        across = points[1] - points[0]
+        if across[0] > 0 and abs(across[1]) > .05 * across[0]:
+            width = round(float(np.linalg.norm(across)))
+            height = round(float(np.linalg.norm(points[3] - points[0])))
+            if width < 2 or height < 12:
+                return None
+            x, y = round(.2 * height), round(.35 * height)
+            target = np.float32([[x, y], [x + width, y], [x + width, y + height], [x, y + height]])
+            size = (x + round(1.65 * width), y + round(1.4 * height))
+            corners = np.float32([[[0, 0], [size[0]-1, 0], [size[0]-1, size[1]-1], [0, size[1]-1]]])
+            source = cv2.perspectiveTransform(corners, cv2.getPerspectiveTransform(target, points))
+            if np.any(source < 0) or np.any(source >= [frame.shape[1], frame.shape[0]]):
+                return None
+            frame = cv2.warpPerspective(frame, cv2.getPerspectiveTransform(points, target), size)
+            box = np.array([x, y, x + width, y + height])
+    x, y, right, bottom = box.astype(int)
+    height, width = bottom - y, right - x
+    if height < 12 or width <= 0:
+        return None
+    left = max(0, x - 2)
+    top = max(0, y - round(.20 * height))
+    crop = frame[top:bottom + round(.26 * height), left:right + 2]
+    joint = frame[max(0, y - round(.12 * height)):bottom + round(.12 * height) + 1,
+                  max(0, x - round(.05 * height)):right + round(.45 * width) + 1]
+    if crop.size == 0 or joint.size == 0:
+        return None
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    ink = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
+    strength = np.percentile(ink, 99)
+    if strength <= 0:
+        return None
+    body = ink[round(.24 * height):round(.84 * height)].max(axis=0)
+    gaps = body < .25 * strength
+    edges = np.flatnonzero(np.diff(np.r_[False, ~gaps, False]))
+    if len(edges) != 2 * digit_count:
+        return None
+    # A visible lower stroke must distinguish the proposed decimal gap
+    # from ordinary spaces between digits. Do not draw or insert a dot.
+    # Both principal curvatures are positive in a dark dot. An adjacent
+    # vertical stroke can be equally dark but curves along just one axis.
+    smooth = cv2.GaussianBlur(gray.astype(np.float32), (3, 3), .8)
+    xx = cv2.Sobel(smooth, -1, 2, 0)
+    yy = cv2.Sobel(smooth, -1, 0, 2)
+    xy = cv2.Sobel(smooth, -1, 1, 1)
+    blob = (xx + yy - np.hypot(xx - yy, 2 * xy)) / 2
+    baseline = blob[max(0, bottom - top - round(.22 * height)):bottom - top + 2]
+    if not baseline.size:
+        return None
+    scores = [float(baseline[:, a:b].max()) for a, b in zip(edges[1:-2:2], edges[2::2])]
+    if len(scores) < 2:
+        return None
+    best, runner_up = sorted(scores, reverse=True)[:2]
+    if best < .08 * strength or best <= 1.5 * runner_up:
+        return None
+    enhanced = 255 - np.uint8(np.clip(ink * (1.0 + 2.0 * gaps) * 2.8, 0, 255))
+    # Strengthen existing dark strokes in the second view.
+    thickened = cv2.erode(enhanced, np.ones((2, 2), np.uint8))
+    return enhanced, thickened, joint, scores
