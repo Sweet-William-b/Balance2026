@@ -145,11 +145,9 @@ LEGACY_PAGES = {"workbench.new"}
 check("IMPLEMENTED_PAGES 里的页面都有脚本注册",
       not (keys - set(registered) - LEGACY_PAGES),
       f"没有脚本：{sorted(keys - set(registered) - LEGACY_PAGES)}")
-check("每个页面脚本都被 index.html 引用",
-      not [path.name for path in page_files
-           if f'src="pages/{path.name}"' not in html_index],
-      str([path.name for path in page_files
-           if f'src="pages/{path.name}"' not in html_index]))
+linked_pages = set(re.findall(r'src="pages/([^"?]+)(?:\?[^"]*)?"', html_index))
+unlinked_pages = sorted(path.name for path in page_files if path.name not in linked_pages)
+check("每个页面脚本都被 index.html 引用", not unlinked_pages, str(unlinked_pages))
 check("EXTRA_PAGES 不在菜单里（详情类页面）",
       extra_pages and not (extra_pages & server_keys),
       str(sorted(extra_pages)))

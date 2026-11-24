@@ -19,6 +19,15 @@ from services import video_preview
 from server import Handler, ThreadingHTTPServer
 
 
+class PreviewHandler(Handler):
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            from db import get_db
+            get_db().close()
+
+
 class PreviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -29,7 +38,7 @@ class PreviewTests(unittest.TestCase):
         cls.video = Path(cls.tmp.name) / "selected.mp4"
         cls.content = bytes(range(256)) * 16
         cls.video.write_bytes(cls.content)
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PreviewHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True); cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
         cls.cookies = {}
@@ -88,7 +97,7 @@ class PreviewTests(unittest.TestCase):
         if not addresses:
             self.skipTest("没有可用的本机局域网 IPv4 地址")
         address = addresses[0]
-        server = ThreadingHTTPServer((address, 0), Handler)
+        server = ThreadingHTTPServer((address, 0), PreviewHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

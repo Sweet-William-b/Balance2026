@@ -353,6 +353,8 @@ def _read_stream(task_id: str, *, limit: int = 300) -> list[dict]:
 
 def _task_error_text(task: dict) -> str:
     code = task.get("error_code") or "RECOGNITION_FAILED"
+    if code == tmodel.CANCELLED:
+        return "识别任务已中止"
     if code == "OPERATOR_MISMATCH":
         return "视频人员编号与当前登录人员不一致，识别已中止"
     if code == "RECOGNITION_TIMEOUT":
