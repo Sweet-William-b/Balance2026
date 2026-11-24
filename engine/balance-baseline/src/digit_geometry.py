@@ -121,3 +121,49 @@ def decimal_retry_crops(frame, roi, scale, number_bbox, polygon, digit_count):
     # Strengthen existing dark strokes in the second view.
     thickened = cv2.erode(enhanced, np.ones((2, 2), np.uint8))
     return enhanced, thickened, joint, scores
+
+
+def lcd_decimal_position(image, box, digits):
+    """Locate a separated LCD dot between the same number of observed digit bodies."""
+    x, y, right, bottom = map(round, box)
+    height = bottom-y
+    if height < 28 or right-x < height:
+        return None
+    left, top = max(0, x-2), max(0, y-2)
+    patch = image[top:bottom+round(.08*height), left:right+2]
+    if not patch.size:
+        return None
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    if np.median(gray) < 90:
+        gray = 255-gray
+    blur = cv2.GaussianBlur(gray, (3, 3), 0)
+    mask = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV+cv2.THRESH_OTSU)[1]
+    _, _, stats, centers = cv2.connectedComponentsWithStats(mask)
+    dots = [cx for (_, _, w, h, area), (cx, cy) in zip(stats[1:], centers[1:])
+            if (.025*height <= w <= .16*height and .025*height <= h <= .16*height
+                and .70*height <= cy <= 1.05*height and .55 <= w/h <= 1.6
+                and area >= .43*w*h and .12*height <= cx <= gray.shape[1]-.12*height)]
+    if len(dots) != 1:
+        return None
+    # Use the middle of the digits to count the bodies. Independently use the
+    # connected component near the baseline to distinguish the dot from strokes.
+    ink = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT,
+                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    strength = np.percentile(ink, 99)
+    if not strength:
+        return None
+    dot = dots[0]
+    offset = y-top
+    for lower, upper, threshold in ((.04, .64, .25), (.12, .68, .25), (.22, .72, .27)):
+        band = ink[offset+round(lower*height):offset+round(upper*height)]
+        if not band.size:
+            return None
+        strokes = band.max(axis=0) >= threshold*strength
+        edges = np.flatnonzero(np.diff(np.r_[False, strokes, False]))
+        if len(edges) != 2*digits:
+            continue
+        matches = [i for i, (a, b) in enumerate(zip(edges[1:-2:2], edges[2::2]), 1)
+                   if a-.05*height <= dot <= b+.05*height]
+        if len(matches) == 1:
+            return matches[0]
+    return None

@@ -102,6 +102,10 @@ class StabilityDetector:
         cfg, t = self.config, row["timestamp"]
         row.update(stable=False, stable_value_g=None, stable_display_value=None, inlier=False,
                    stability_reset_reason=None)
+        if row.get("reading_issue") == "display_unstable_marker":
+            row["stability_reset_reason"] = row["reading_issue"]
+            self.reset()
+            return
         if cfg.get("require_identical_display", False):
             self.observe_identical(row)
             return
@@ -140,6 +144,12 @@ class StabilityDetector:
             self.current = None
             return
         accepted = [r for r, valid in zip(self.window, mask) if valid]
+        if (any(r.get("unit_source") == "confirmed_fixed_range" for r in accepted)
+                and sum(r.get("unit_source") not in ("confirmed_fixed_range", "recent_same_roi", "unknown", None)
+                        for r in accepted) < cfg.get("range_min_current_unit_samples", 2)):
+            row["stability_reset_reason"] = "current_unit_evidence_insufficient"
+            self.current = None
+            return
         center = float(np.median(inliers))
         if self.current is not None and abs(self.current["stability_anchor_g"] - center) > tolerance + 1e-12:
             row["stability_reset_reason"] = "display_drift_exceeds_tolerance"
