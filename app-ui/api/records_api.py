@@ -115,6 +115,8 @@ def list_records(request: Request) -> tuple[int, dict]:
         since=request.q("since") or None,
         until=request.q("until") or None,
         results=_list_param(request, "result"),
+        own_only=request.q_bool("mine", False),
+        display_status=request.q("display_status"),
         limit=limit,
         offset=offset,
     )

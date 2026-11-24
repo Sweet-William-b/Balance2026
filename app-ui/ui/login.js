@@ -70,7 +70,11 @@ function setMode(mode) {
 }
 
 /** 登录成功后跳转。带 ?next= 时回原页，否则去角色默认入口。 */
-function goAfterLogin(landing) {
+function goAfterLogin(user) {
+  try {
+    if (user?.role === 'operator') sessionStorage.setItem('balance-jiaoyan-returned-login', user.id);
+    else sessionStorage.removeItem('balance-jiaoyan-returned-login');
+  } catch (err) { /* 浏览器禁用会话存储 */ }
   const params = new URLSearchParams(location.search);
   const next = params.get('next');
   const target = next && next.startsWith('/') && !next.startsWith('//')
@@ -190,7 +194,7 @@ $('form-login').addEventListener('submit', async (event) => {
   try {
     const result = await api('POST', '/api/login', { loginName, password });
     $('login-password').value = '';
-    goAfterLogin(result.landing);
+    goAfterLogin(result.user);
   } catch (err) {
     busy(button, false);
     showNotice(notice, err.message, 'is-error');
@@ -226,7 +230,7 @@ $('form-setup').addEventListener('submit', async (event) => {
     await api('POST', '/api/setup', { loginName, displayName, password });
     // 建好了就自动登录，省一步
     const result = await api('POST', '/api/login', { loginName, password });
-    goAfterLogin(result.landing);
+    goAfterLogin(result.user);
   } catch (err) {
     busy(button, false);
     showNotice(notice, err.message, 'is-error');

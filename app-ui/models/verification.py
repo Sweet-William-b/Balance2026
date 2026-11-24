@@ -381,8 +381,10 @@ def operator_identity_review(db: SQLiteDatabase, verification_id: str) -> str | 
 
 def versions_of(db: SQLiteDatabase, verification_id: str) -> list[dict]:
     return db.query(
-        "SELECT * FROM verification_version WHERE verification_id = ? "
-        "ORDER BY version_no, changed_at",
+        "SELECT v.*, u.display_name AS changed_by_name "
+        "FROM verification_version AS v "
+        "LEFT JOIN user_account AS u ON u.id = v.changed_by "
+        "WHERE v.verification_id = ? ORDER BY v.version_no, v.changed_at",
         (verification_id,),
     )
 
@@ -430,6 +432,14 @@ def video_of(db: SQLiteDatabase, verification_id: str) -> dict | None:
 # --------------------------------------------------------------------------- #
 # 列表查询
 # --------------------------------------------------------------------------- #
+_DISPLAY_STATUS = (
+    "CASE WHEN v.status = 'confirmed' AND EXISTS ("
+    "SELECT 1 FROM verification_correction c "
+    "WHERE c.verification_id = v.id AND c.status = 'pending'"
+    ") THEN 'correction_pending' ELSE v.status END"
+)
+
+
 def _where(
     *,
     statuses: Sequence[str] | None,
@@ -438,6 +448,7 @@ def _where(
     until: str | None,
     results: Sequence[str] | None,
     operator_id: str | None,
+    display_status: str | None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -445,6 +456,9 @@ def _where(
     if statuses:
         clauses.append(f"v.status IN ({', '.join('?' for _ in statuses)})")
         params.extend(statuses)
+    if display_status:
+        clauses.append(f"({_DISPLAY_STATUS}) = ?")
+        params.append(display_status)
     if balance_ids:
         clauses.append(f"v.balance_id IN ({', '.join('?' for _ in balance_ids)})")
         params.extend(balance_ids)
@@ -466,6 +480,7 @@ def _where(
 
 _SELECT_LIST = (
     "SELECT v.id, v.record_no, v.status, v.version_no, v.verified_on, "
+    f"{_DISPLAY_STATUS} AS display_status, "
     "v.overall_result, v.release_status, v.submitted_at, v.submitted_by, v.reviewed_at, "
     "v.reject_reason, v.locked_at, v.remark, v.operator_id, v.reviewer_id, "
     "v.balance_id, v.created_at, v.updated_at, "
@@ -492,11 +507,13 @@ def query(
     until: str | None = None,
     results: Sequence[str] | None = None,
     operator_id: str | None = None,
+    display_status: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict]:
     clause, params = _where(statuses=statuses, balance_ids=balance_ids, since=since,
-                            until=until, results=results, operator_id=operator_id)
+                            until=until, results=results, operator_id=operator_id,
+                            display_status=display_status)
     params.extend([max(1, min(limit, 200)), max(0, offset)])
     return db.query(
         f"{_SELECT_LIST}{clause} ORDER BY v.verified_on DESC, v.record_no DESC "
@@ -514,9 +531,11 @@ def count(
     until: str | None = None,
     results: Sequence[str] | None = None,
     operator_id: str | None = None,
+    display_status: str | None = None,
 ) -> int:
     clause, params = _where(statuses=statuses, balance_ids=balance_ids, since=since,
-                            until=until, results=results, operator_id=operator_id)
+                            until=until, results=results, operator_id=operator_id,
+                            display_status=display_status)
     return int(db.scalar(
         f"SELECT COUNT(*) AS n FROM verification v {clause}", tuple(params)) or 0)
 

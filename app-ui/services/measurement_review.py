@@ -77,11 +77,12 @@ def validate_record(db, record):
     require_conditions(vm.extra_of(db, record["id"]), rows)
 
 
-def clean_edits(db, record, edits, actor, reason):
+def clean_edits(db, record, edits, actor, reason, *, previous_rows=None):
     from .verification import judge
     if not isinstance(edits, list) or not edits or len(edits) > 9:
         raise ValidationError("请提供 1 至 9 项测量核对内容")
-    rows = {r["seq"]: r for r in vm.measurements_of(db, record["id"])}
+    rows = (previous_rows if previous_rows is not None
+            else {r["seq"]: r for r in vm.measurements_of(db, record["id"])})
     snapshot = vm.snapshot_of(db, record["id"])
     weights = vm.snapshot_weights_of(db, snapshot["id"]) if snapshot else []
     weights = sorted(weights, key=lambda w: float(w["nominal_g"]), reverse=True)

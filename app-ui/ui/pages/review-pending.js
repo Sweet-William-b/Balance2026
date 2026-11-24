@@ -189,7 +189,8 @@
     const unit = UI.el('span', 'panel-note', 'g 为统一判定单位');
     title.append(unit);
     state.panel.append(title);
-    state.panel.append(Review.measurementTable(groups));
+    const manualChanges = Review.manualMeasurementChanges(record.versions, record.operator?.id);
+    state.panel.append(Review.measurementTable(groups, null, { manualChanges }));
 
     const canReview = record.status === 'pending_review';
     const actions = UI.el('div', 'actions record-actions');

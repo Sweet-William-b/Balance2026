@@ -302,7 +302,7 @@
       form.append(notice);
 
       const foot = el('div', 'modal-foot');
-      const cancel = button(hasSubmit ? '取消' : '关闭', { onClick: () => close(null) });
+      const cancel = button(settings.cancelText || (hasSubmit ? '取消' : '关闭'), { onClick: () => close(null) });
       let submit = null;
       if (hasSubmit) {
         submit = el('button',

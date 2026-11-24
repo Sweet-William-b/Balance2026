@@ -186,6 +186,10 @@ h1, h2, h3 { margin: 0; color: var(--ink); font-weight: 600; }
   font-variant-numeric: tabular-nums;
 }
 .nav-item.is-active .count { background: #2d4a78; color: #cfe1ff; }
+.nav-return-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #ff6662; }
+.returned-records { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.returned-records li { padding: 8px 10px; background: #f7f9fc; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.returned-records p { margin: 3px 0 0; color: var(--ink-3); white-space: pre-wrap; }
 
 /* ── 无权限目录项（FR-AUTH-02：保留原位、置灰、标注「不可用」）─────────
    注意是**置灰**而不是**隐藏** —— 三个角色看到的条目必须完全相同。 */
@@ -1412,11 +1416,40 @@ table.data td { vertical-align: middle; }
 .record-workspace .group-row td { padding-block: 7px; }
 .record-workspace .badge { padding: 2px 5px; font-size: 10.5px; }
 .record-workspace .notice { margin: 0 0 12px; }
+.correction-detail { display: grid; gap: 14px; min-width: 0; }
+.correction-detail .record-heading h2 { font-size: 22px; }
+.correction-detail .record-summary .kv-grid + .kv-grid { margin-top: 9px; }
+.correction-changed-row td { background: #fff7f7; }
+.correction-changed-row .badge + .badge { margin-left: 4px; }
+.correction-before { display: block; margin-top: 3px; color: var(--ink-3); font-weight: 400; }
+.measurement-change-reason { margin: 4px 0 0; max-width: 240px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.correction-other { margin-top: 14px; }
+.correction-other h3 { margin-bottom: 7px; font-size: 13px; }
 .review-mark { display: inline-block; margin-left: 5px; color: var(--ink-3); font-size: 10.5px; white-space: nowrap; }
-.version-detail { white-space: normal; max-width: 480px; }
+.version-table td { vertical-align: top; }
+.version-detail { white-space: normal; max-width: 620px; overflow-wrap: anywhere; }
+.version-changes { display: grid; gap: 5px; list-style: none; padding: 0; margin: 0; }
+.version-changes li { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.version-changes li b { color: var(--ink-3); font-weight: 600; }
+.version-changes li span { white-space: pre-wrap; }
+.version-note { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 6px; white-space: pre-wrap; }
+.version-note b { color: var(--ink-3); font-weight: 600; }
+.version-measurements { display: grid; gap: 8px; margin-top: 8px; }
+.version-measurements p { margin: 0; }
+.version-measurement { padding: 8px 10px; background: var(--surface-2, #f7f9fc); border-radius: var(--radius-sm); }
+.version-measurement .version-changes { margin-top: 5px; }
 .change-details { margin-top: 5px; }
 .change-details > summary { cursor: pointer; color: var(--primary); font-size: 11.5px; }
-.change-value { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; background: #f7f9fc; padding: 12px; font: 11.5px/1.7 var(--mono); }
+.measurement-timing { margin-top: 10px; }
+.measurement-timing .video-player, .measurement-timing-inputs { margin-top: 8px; }
+.measurement-timing-inputs { display: grid; gap: 6px; }
+.measurement-timing-inputs > div, .measurement-timing-inputs label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.measurement-timing-inputs label span { min-width: 98px; }
+.version-popup { display: grid; gap: 12px; min-width: 0; }
+.version-popup h3 { margin: 0 0 7px; font-size: 14px; }
+.version-popup-changes .version-note { margin-top: 6px; }
+.version-popup .table-wrap { max-width: 100%; }
+.version-popup .card-note { margin: 0 0 6px; }
 
 /* 历史趋势：筛选、统计和图例集中在图表周围。 */
 .trend-filters { grid-template-columns: minmax(140px, 1.2fr) repeat(2, minmax(125px, 1fr)) minmax(110px, .9fr) minmax(110px, .9fr) auto; }

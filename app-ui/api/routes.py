@@ -96,6 +96,8 @@ ROUTES: tuple[Route, ...] = (
           ("correction.request",)),
     Route("GET",   "/api/corrections",            corrections_api.list_corrections,
           ("correction.approve",)),
+    Route("GET",   "/api/corrections/{id}",       corrections_api.detail,
+          ("correction.approve",)),
     Route("POST",  "/api/corrections/{id}/approve", corrections_api.approve,
           ("correction.approve",)),
     Route("POST",  "/api/corrections/{id}/reject",  corrections_api.reject,

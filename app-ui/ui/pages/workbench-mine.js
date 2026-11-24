@@ -17,7 +17,7 @@
   };
   const RESULT_KIND = { pass: 'ok', fail: 'red', undetermined: 'amber' };
 
-  function mount(root) {
+  function mount(root, { param } = {}) {
     UI.clear(root);
     const state = {
       offset: 0,
@@ -27,11 +27,13 @@
       status: null,
       since: null,
       until: null,
+      ownOnly: param === 'rejected',
     };
 
     root.append(UI.pageHead('我的记录'));
 
     root.append(buildFilters(state));
+    if (state.ownOnly) state.status.value = 'rejected';
 
     const card = UI.card('记录列表');
     state.countLabel = UI.el('span', 'mono subtle', '');
@@ -97,6 +99,7 @@
     // “全部”要显式带上四种状态，否则后端默认排除草稿
     params.set('status', state.status.value
       || 'draft,pending_review,rejected,confirmed');
+    if (state.ownOnly) params.set('mine', '1');
     if (state.since.value) params.set('since', state.since.value);
     if (state.until.value) params.set('until', state.until.value);
 
