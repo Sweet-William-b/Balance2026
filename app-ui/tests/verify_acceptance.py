@@ -78,6 +78,18 @@ class AcceptanceTests(unittest.TestCase):
         self.db.execute("UPDATE verification SET status='confirmed' WHERE id=?", (rid,))
         with self.assertRaises(ValidationError): record_print.build_print_payload(self.db, actor=self.rv, record_id=rid)
 
+    def test_external_check_na_prevents_release_even_on_old_records(self):
+        rid = self.create()["record"]["id"]
+        saved = service.set_conditions(self.db, actor=self.op, record_id=rid, cleanliness="ok",
+            level_status="ok", inner_calib_result="na", outer_calib_result="na")
+        self.assertEqual(saved["record"]["releaseStatus"], "unusable")
+        service.submit_record(self.db, actor=self.op, record_id=rid)
+        confirmed = service.confirm_record(self.db, actor=self.rv, record_id=rid)
+        self.assertEqual(confirmed["record"]["releaseStatus"], "unusable")
+        vm.set_release_status(self.db, rid, "usable")  # Simulate the value saved by an old release.
+        self.assertEqual(service.get_record(self.db, rid, actor=self.rv)["record"]["releaseStatus"], "unusable")
+        self.assertEqual(service.list_records(self.db, actor=self.rv)["rows"][0]["releaseStatus"], "unusable")
+
     def test_low_confidence_review_and_concurrency(self):
         from api.v1.records_api import _anomalies
         data = self.create(self.result(.1)); rid = data["record"]["id"]; self.conditions(rid)
@@ -107,6 +119,44 @@ class AcceptanceTests(unittest.TestCase):
             expected_version=2, edits=[{"seq": 1}], reason="越权")
         with self.assertRaises(ValidationError): review.edit_measurements(self.db, actor=self.op, record_id=rid,
             expected_version=2, edits=[{"seq": 1, "rawDisplayValue": "NaN"}], reason="错误示值")
+
+    def test_video_precision_and_retake_evidence(self):
+        from services import balances
+        balances.update_weight_set(self.db, actor=self.rv, set_id=self.ws["id"],
+                                   calibration_due_on="2026-11-09")
+        result = self.result()
+        result["measurements"][0].update(display_value="200000.1", display_unit="mg",
+            measured_value=200.0001, display_raw_ocr="° 200000.1",
+            display_unit_source="recent_same_roi", stable_start=7, stable_end=10)
+        self.db.execute("UPDATE balance_range SET division_mg=0.01 WHERE balance_id=?", (self.balance["id"],))
+        data = self.create(result)
+        row, record = data["measurements"][0], data["record"]
+        self.assertEqual(record["weightSet"]["calibrationDueOn"], "2026-11-09")
+        self.assertEqual(row["rangeObservation"]["displayDivisionMg"], "0.1")
+        self.assertTrue(row["rangeObservation"]["mismatch"])
+        self.assertEqual(row["videoObservation"]["intervalSeconds"], 3)
+        self.assertTrue(row["videoObservation"]["unstableSymbolObserved"])
+        self.assertEqual(row["videoObservation"]["unitSource"], "recent_same_roi")
+        args = dict(actor=self.op, record_id=record["id"], expected_version=1, reason="实测重新称量")
+        with patch.object(review.media, "record_video_duration", return_value=272.399667):
+            with self.assertRaisesRegex(ValidationError, "新位置"):
+                review.edit_measurements(self.db, **args, edits=[{"seq": 1, "retake": True}])
+            for retake in (False, True):
+                with self.assertRaisesRegex(ValidationError, "超出原视频时长"):
+                    review.edit_measurements(self.db, **args, edits=[{
+                        "seq": 1, "retake": retake, "videoOffsetSec": 999,
+                        "measuredAt": "2026-11-10T10:16:39+08:00",
+                    }])
+            fixed = review.edit_measurements(self.db, **args, edits=[{
+                "seq": 1, "retake": True, "rawDisplayValue": "200.00001", "rawDisplayUnit": "g",
+                "videoOffsetSec": 11, "measuredAt": "2026-11-10T10:00:11+08:00",
+            }])
+        row, version = fixed["measurements"][0], fixed["record"]["versions"][-1]
+        self.assertEqual(row["videoOffsetSec"], 11)
+        self.assertFalse(row["rangeObservation"]["mismatch"])
+        self.assertNotIn("videoObservation", row)
+        self.assertEqual(version["retakeSeqs"], [1])
+        self.assertEqual(json.loads(version["before_value"])[0]["video_offset_sec"], 10)
 
     def test_confirmed_revision_and_controlled_correction(self):
         data = self.confirm(self.create()); rid = data["record"]["id"]; old_version = data["record"]["versionNo"]
@@ -186,8 +236,13 @@ class AcceptanceTests(unittest.TestCase):
             document.save(buffer)
         raw = buffer.getvalue()
         encoded = base64.b64encode(raw).decode()
-        item = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
-        same = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
+        with self.assertRaisesRegex(ValidationError, "PDF 内容"):
+            pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
+        self.assertEqual(evidence.pdfs(self.db, rid), [])
+        # The matching Chrome-generated PDF case lives in verify_browser.mjs.
+        with patch.object(pdf_archive, "_validate_pages"):
+            item = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
+            same = pdf_archive.archive(self.db, actor=self.rv, record_id=rid, version=version, data_base64=encoded)
         self.assertEqual(item["id"], same["id"])
         self.assertEqual(base64.b64decode(pdf_archive.download(self.db, actor=self.op, file_id=item["id"])["dataBase64"]), raw)
         destination = Path(self.tmp.name) / "backup"
@@ -217,10 +272,70 @@ class AcceptanceTests(unittest.TestCase):
         result = {"balance_id": self.balance["serial_no"], "measurements": [], "visual_candidates": candidates}
         data = service.create_from_run(self.db, actor=self.op, result=result, weight_set_id=self.ws["id"],
             video_start_time="2026-11-10T10:00:00+08:00", allow_incomplete=True)
-        self.assertEqual(data["measurements"], []); self.assertIsNone(data["record"]["overallResult"])
+        self.assertEqual(len(data["measurements"]), 1)
+        self.assertTrue(data["measurements"][0]["isPrefilled"])
+        self.assertTrue(data["measurements"][0]["needsReview"])
+        self.assertEqual(vm.measurements_of(self.db, data["record"]["id"]), [])
+        self.assertIsNone(data["record"]["overallResult"])
         self.assertEqual(len(data["record"]["snapshot"]["weights"]), 3)
         self.assertEqual(len(data["record"]["visualCandidates"]), 1)
         with self.assertRaises(ConflictError): service.submit_record(self.db, actor=self.op, record_id=data["record"]["id"])
+
+    def test_recognition_evidence_survives_reload_and_mobile_projection(self):
+        from api.request import Request
+        from api.v1.records_api import get_record
+
+        candidate = {
+            "candidate_id": "visual-1", "start": 10, "end": 15,
+            "display_value": "2000.050", "display_unit": "mg", "measured_value": 2.00005,
+            "display_decimal_places": 3, "display_reading_timestamp": 14,
+            "source_segment_index": 0, "source_track_id": 1, "source_roi": [1, 2, 30, 40],
+            "separation_evidence": "first_visible_candidate", "standard_value_g": None,
+            "needs_review": True,
+        }
+        tail = {
+            "display_value": "2000.070", "display_unit": "mg", "measured_value": 2.00007,
+            "timestamp": 43.5, "status": "insufficient_stable_evidence", "needs_review": True,
+        }
+        result = {
+            "balance_id": self.balance["serial_no"], "measurements": [],
+            "visual_candidates": [candidate], "recognition_mode": "visual_candidates",
+            "warnings": ["last_reading_not_stably_confirmed"], "unconfirmed_tail": tail,
+        }
+        data = service.create_from_run(self.db, actor=self.op, result=result,
+            weight_set_id=self.ws["id"], video_start_time="2026-11-10T10:00:00+08:00",
+            allow_incomplete=True)
+        rid = data["record"]["id"]
+        self.db.close_all()
+        self.db = connect(Path(self.tmp.name) / "balance.db")
+        reloaded = service.get_record(self.db, rid, actor=self.op)
+        self.assertEqual(reloaded["record"]["recognitionEvidence"], {
+            "recognition_mode": "visual_candidates", "warnings": result["warnings"],
+            "unconfirmed_tail": tail,
+        })
+        self.assertEqual(reloaded["record"]["visualCandidates"], [candidate])
+        self.assertEqual(vm.measurements_of(self.db, rid), [])
+        request = Request(db=self.db, method="GET", path=f"/api/v1/records/{rid}",
+                          body={"_params": {"id": rid}}, actor=self.op)
+        status, mobile = get_record(request)
+        self.assertEqual(status, 200)
+        self.assertEqual(mobile["recognition_evidence"], reloaded["record"]["recognitionEvidence"])
+        self.assertEqual(mobile["visual_candidates"], [candidate])
+        self.assertTrue(all(item["normalized_value_g"] is None for item in mobile["measurements"]))
+        with self.assertRaises(ConflictError):
+            service.submit_record(self.db, actor=self.op, record_id=rid)
+        set_context = evidence.set_context
+
+        def save_legacy_context(db, record_id, context, candidates):
+            context.pop("recognition")
+            set_context(db, record_id, context, candidates)
+
+        with patch.object(evidence, "set_context", side_effect=save_legacy_context):
+            legacy = self.create()
+        legacy_id = legacy["record"]["id"]
+        self.assertEqual(service.get_record(self.db, legacy_id, actor=self.op)["record"]["recognitionEvidence"], {})
+        request.body = {"_params": {"id": legacy_id}}
+        self.assertEqual(get_record(request)[1]["recognition_evidence"], {})
 
     def test_partial_and_legacy_compressed_slots_can_be_completed(self):
         result = self.result()

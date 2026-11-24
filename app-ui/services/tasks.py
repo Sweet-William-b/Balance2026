@@ -353,6 +353,8 @@ def _read_stream(task_id: str, *, limit: int = 300) -> list[dict]:
 
 def _task_error_text(task: dict) -> str:
     code = task.get("error_code") or "RECOGNITION_FAILED"
+    if code == tmodel.CANCELLED:
+        return "识别任务已中止"
     if code == "OPERATOR_MISMATCH":
         return "视频人员编号与当前登录人员不一致，识别已中止"
     if code == "RECOGNITION_TIMEOUT":
@@ -389,6 +391,7 @@ def task_payload(task: dict | None, *, stream: list[dict] | None = None) -> dict
         "progress_percent": (round(float(task["progress_percent"]), 1)
                              if task.get("progress_percent") is not None else None),
         "message": task.get("message"),
+        "cancel_requested": task.get("error_code") == tmodel.CANCEL_REQUESTED,
         "record_id": task.get("record_id"),
         "video_start_time": task.get("video_start_time"),
         "needs_start_time": bool(
@@ -503,6 +506,8 @@ def list_tasks(
 # --------------------------------------------------------------------------- #
 # 工作线程
 # --------------------------------------------------------------------------- #
+_task_control = threading.RLock()
+_active_processes = {}
 _worker: threading.Thread | None = None
 _stop = threading.Event()
 
@@ -530,7 +535,8 @@ def stop_worker() -> None:
 def _loop(db: SQLiteDatabase) -> None:
     while not _stop.is_set():
         try:
-            task = tmodel.claim_next(db)
+            with _task_control:
+                task = tmodel.claim_next(db)
         except Exception as exc:                # noqa: BLE001
             print(f"[task] 取任务失败：{exc}")
             task = None
@@ -541,8 +547,9 @@ def _loop(db: SQLiteDatabase) -> None:
             _process(db, task)
         except Exception as exc:                # noqa: BLE001
             print(f"[task] 任务异常：{exc}")
-            tmodel.mark_failed(db, task["id"], code="TASK_ERROR",
-                               message=str(exc)[:500])
+            with _task_control:
+                if not _finish_cancellation(db, task["id"]):
+                    tmodel.mark_failed(db, task["id"], code="TASK_ERROR", message=str(exc)[:500])
 
 
 def _progress_percent(event_stage: int | None,
@@ -566,7 +573,57 @@ def _progress_percent(event_stage: int | None,
     return float(previous or 0.0)
 
 
+def _finish_cancellation(db: SQLiteDatabase, task_id: str) -> bool:
+    task = tmodel.find(db, task_id)
+    if task and task.get("error_code") in (tmodel.CANCEL_REQUESTED, tmodel.CANCELLED):
+        tmodel.mark_cancelled(db, task_id)
+        return True
+    return False
+
+
+def _terminate_process(process) -> bool:
+    from recognition_api.recognizer import terminate
+    try:
+        return terminate(process)
+    except OSError as exc:
+        print(f"[task] 中止进程失败，可重试：{exc}")
+        return False
+
+
+def cancel_task(db: SQLiteDatabase, *, actor: dict, task_id: str) -> dict:
+    with _task_control:
+        task = tmodel.find(db, task_id)
+        if task is None or task["user_id"] != (actor or {}).get("id"):
+            raise NotFoundError("任务不存在")
+        if task.get("error_code") == tmodel.CANCELLED:
+            return task_payload(task)
+        if task["status"] not in ("queued", "processing") or task.get("record_id"):
+            raise ConflictError("任务已经结束，无法中止")
+        if task["status"] == "queued":
+            tmodel.mark_cancelled(db, task_id)
+            return task_payload(tmodel.find(db, task_id))
+        tmodel.request_cancel(db, task_id)
+        process = _active_processes.get(task_id)
+    if process is not None:
+        if _terminate_process(process):
+            with _task_control:
+                tmodel.mark_cancelled(db, task_id)
+    return task_payload(tmodel.find(db, task_id))
+
+
 def _process(db: SQLiteDatabase, task: dict) -> None:
+    with _task_control:
+        if _finish_cancellation(db, task["id"]):
+            return
+    try:
+        _process_task(db, task)
+    finally:
+        with _task_control:
+            _finish_cancellation(db, task["id"])
+            _active_processes.pop(task["id"], None)
+
+
+def _process_task(db: SQLiteDatabase, task: dict) -> None:
     task_id = task["id"]
     video_path = task.get("video_path")
     if not video_path or not Path(video_path).is_file():
@@ -611,11 +668,22 @@ def _process(db: SQLiteDatabase, task: dict) -> None:
     extra_args = (("--expected-operator", expected_employee_no,
                    "--identity-window", "30")
                   if expected_employee_no else ())
+
+    def on_process(process) -> None:
+        with _task_control:
+            _active_processes[task_id] = process
+            current = tmodel.find(db, task_id)
+            cancelling = current.get("error_code") == tmodel.CANCEL_REQUESTED
+        if cancelling:
+            if _terminate_process(process):
+                with _task_control:
+                    tmodel.mark_cancelled(db, task_id)
+
     try:
         from picker import recognizer
         result = recognizer().recognize(
             video=video_path, output=output, on_progress=on_progress,
-            extra_args=extra_args)
+            on_process=on_process, extra_args=extra_args)
     except Exception as exc:                    # noqa: BLE001
         text = str(exc)
         if "OPERATOR_MISMATCH" in text:
@@ -624,9 +692,19 @@ def _process(db: SQLiteDatabase, task: dict) -> None:
             code = "RECOGNITION_TIMEOUT"
         else:
             code = "RECOGNITION_FAILED"
-        tmodel.mark_failed(db, task_id, code=code, message=text[:500])
+        with _task_control:
+            if not _finish_cancellation(db, task_id):
+                tmodel.mark_failed(db, task_id, code=code, message=text[:500])
         return
 
+    with _task_control:
+        if _finish_cancellation(db, task_id):
+            return
+        _save_result(db, task, result, actor)
+
+
+def _save_result(db: SQLiteDatabase, task: dict, result, actor: dict) -> None:
+    task_id = task["id"]
     # 网页任务没有自动识别到拍摄时间：先保留识别结果，等检验人员补时间后再生成记录。
     if not task.get("video_start_time"):
         tmodel.mark_awaiting_time(db, task_id)

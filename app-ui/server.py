@@ -23,6 +23,9 @@ P1   认证与权限（当前）：登录、会话、三类角色、人员管理
 from __future__ import annotations
 
 import argparse
+from html import escape
+import ipaddress
+import socket
 import json
 import os
 import posixpath
@@ -34,7 +37,7 @@ import webbrowser
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 import job
 from api import routes as api_routes
@@ -56,6 +59,29 @@ RUNS_DIR = job.RUNS_DIR
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
+
+def _pairing_address(value: str) -> bool:
+    try:
+        addr = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return not (addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast)
+
+
+def _pairing_interfaces() -> dict[str, str]:
+    try:
+        import psutil
+
+        stats = psutil.net_if_stats()
+        return {item.address: name for name, addresses in psutil.net_if_addrs().items()
+                if name in stats and stats[name].isup
+                for item in addresses if item.family == socket.AF_INET}
+    except (ImportError, OSError):
+        try:
+            return dict.fromkeys(socket.gethostbyname_ex(socket.gethostname())[2], "")
+        except OSError:
+            return {}
+
 
 CURRENT_PHASE = "P1 · 认证与权限"
 
@@ -201,6 +227,8 @@ class Handler(SimpleHTTPRequestHandler):
             client_ip=self.client_ip(),
             user_agent=(self.headers.get("User-Agent") or "")[:255],
             is_local=self.is_local(),
+            is_same_host=(self.is_local()
+                          or self.client_ip() == self.connection.getsockname()[0]),
             request_id=request_id,
         )
         # ① 解析会话：无论接口公开与否都做，公开接口也要知道是谁在调
@@ -222,13 +250,14 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def send_print_error(self, status: int, message: str) -> None:
+    def send_print_error(self, status: int, message: str, *, retry: bool = False) -> None:
         from html import escape
+        retry_link = "<p><a href=''>重新生成打印页</a></p>" if retry else ""
         self.send_html(
             "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
             "<title>无法导出</title></head><body style='font-family:sans-serif;"
             "padding:40px;color:#000'><h1 style='font-size:20px'>无法导出</h1>"
-            f"<p>{escape(message)}</p></body></html>", status=status)
+            f"<p>{escape(message)}</p>{retry_link}</body></html>", status=status)
 
     def handle_print_record(self) -> None:
         parsed = urlparse(self.path)
@@ -249,7 +278,8 @@ class Handler(SimpleHTTPRequestHandler):
                 getattr(exc, "http_status", 400), exc.message)
         except Exception:                       # noqa: BLE001
             traceback.print_exc()
-            return self.send_print_error(500, "生成打印页失败")
+            return self.send_print_error(500, "生成打印页失败。恢复后可重新生成；失败原因可在审计日志中查看。",
+                                         retry=True)
 
     # ------------------------------------------------------------------ #
     # 原始视频流
@@ -418,8 +448,44 @@ class Handler(SimpleHTTPRequestHandler):
     # ------------------------------------------------------------------ #
     # 路由入口
     # ------------------------------------------------------------------ #
+    def phone_pairing_page(self) -> None:
+        host, port = self.server.server_address[:2]
+        if host in LOCAL_ADDRESSES:
+            return self.send_html("<h1>手机连接</h1><p>请使用 Start-LAN.cmd 启动电脑服务。</p>")
+        local_address = self.connection.getsockname()[0]
+        interfaces = _pairing_interfaces()
+        addresses = interfaces.copy() if host == "0.0.0.0" else {}
+        addresses[local_address] = interfaces.get(local_address, "")
+        try:
+            import segno
+        except ImportError:
+            return self.send_html("<h1>手机连接</h1><p>当前环境缺少二维码组件，请在手机手动填写局域网地址。</p>")
+
+        cards = []
+        for addr in sorted(addresses, key=lambda addr: (addr != local_address, addr)):
+            if not _pairing_address(addr):
+                continue
+            origin = f"http://{addr}:{port}"
+            value = "balance2026://connect?" + urlencode({"server": origin})
+            png = segno.make_qr(value).png_data_uri(scale=6)
+            label = f'<strong>{escape(addresses[addr])}</strong><br>' if addresses[addr] else ""
+            cards.append(f'<figure><img src="{escape(png)}" alt="手机连接二维码">'
+                         f'<figcaption>{label}{escape(origin)}</figcaption></figure>')
+        content = "".join(cards) or "<p>没有发现可用的局域网 IPv4 地址，请检查电脑网络。</p>"
+        self.send_html(
+            '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>手机连接</title><style>body{font:16px system-ui;margin:32px}'
+            'main{display:flex;flex-wrap:wrap}figure{text-align:center;margin:16px}</style>'
+            '<h1>手机连接</h1><p>在安卓 App 的“连接电脑”中点“扫一扫”。'
+            '扫码成功后 App 会自动保存地址。如果有多个网卡，请选手机所在网络。</p>'
+            f'<main>{content}</main><p><a href="/">返回电脑工作台</a></p></html>'
+        )
+
     def do_GET(self) -> None:  # noqa: N802  (标准库要求的命名)
         path = urlparse(self.path).path
+        if path == "/phone-connect":
+            return self.phone_pairing_page()
         if path.startswith("/print/records/"):
             return self.handle_print_record()
         if path.startswith(("/api/records/", "/api/video-previews/", "/api/tasks/")) and path.endswith("/video"):

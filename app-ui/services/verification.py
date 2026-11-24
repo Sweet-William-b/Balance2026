@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 import json
+import re
 
 from db import SQLiteDatabase, date_only, new_id, now_iso
+from models import accounts as accounts_model
 from models import balance as balance_model
 from models import corrections as correction_model
 from models import tasks as task_model
@@ -31,6 +33,8 @@ from .security import has_permission
 
 #: 默认容差（±%）。记录里以 ``config_snapshot.tolerance_pct`` 为准。
 DEFAULT_TOLERANCE_PCT = Decimal("0.05")
+# 自动预填的候选归组范围为 5%，独立于合格判定容差。
+VISUAL_PREFILL_MAX_RELATIVE_DIFFERENCE = Decimal("0.05")
 
 #: 允许的重复次数（BR-01）
 GROUPS_REQUIRED = 3
@@ -529,10 +533,35 @@ def create_from_run(
             )
 
         snapshot_id = new_id()
+        range_evidence = []
+        for configured_range in ranges:
+            range_evidence.append({
+                "max_g": configured_range["max_value_g"],
+                "division_mg": configured_range["division_mg"],
+                "nominals_g": [item["nominal_g"] for item in
+                               balance_model.range_used_weights_of(db, configured_range["id"])],
+            })
+        frame_evidence = [
+            {key: item.get(key) for key in (
+                "display_reading_timestamp", "timestamp", "display_raw_ocr",
+                "display_unit_source", "stable_start", "stable_end",
+                "display_duration_seconds", "stability_mode",
+            )}
+            for item in result.get("measurements") or []
+            if item.get("status") == "matched"
+        ]
         evidence.set_context(db, verification_id, {
             "balance": balance, "weightSet": weight_set,
             "operator": {"id": actor["id"], "name": actor.get("display_name") or actor.get("name") or actor.get("login_name")},
             "department": department,
+            "recognition": {
+                "recognition_mode": result.get("recognition_mode"),
+                "warnings": result.get("warnings") or [],
+                "unconfirmed_tail": result.get("unconfirmed_tail"),
+            },
+            "measurementObservations": {"range_evidence": range_evidence,
+                                        "frame_evidence": frame_evidence,
+                                        "stability_marker": balance.get("stability_marker")},
         }, result.get("visual_candidates") or [])
         evidence.capture_originals(db, verification_id)
         vmodel.insert_snapshot(
@@ -638,8 +667,10 @@ def _condition(value, name: str) -> str | None:
     return text
 
 
-def compute_release_status(extra: dict | None) -> str | None:
-    """四项齐全时给出 usable/unusable；缺项返回 None（未评估）。"""
+def compute_release_status(extra: dict | None, overall_result: str | None) -> str | None:
+    """九次测量和使用前条件均通过才允许放行。"""
+    if overall_result == "fail":
+        return "unusable"
     if not extra:
         return None
     cleanliness = extra.get("cleanliness")
@@ -650,9 +681,9 @@ def compute_release_status(extra: dict | None) -> str | None:
         return None
     if cleanliness != "ok" or level != "ok":
         return "unusable"
-    if inner == "fail" or outer == "fail":
+    if inner not in ("pass", "na") or outer != "pass":
         return "unusable"
-    return "usable"
+    return "usable" if overall_result == "pass" else None
 
 
 def set_conditions(
@@ -698,7 +729,7 @@ def set_conditions(
     measurement_review.require_conditions({**values, "abnormal_note": abnormal_note},
                                           vmodel.measurements_of(db, record_id))
 
-    release = ("unusable" if record.get("overall_result") == "fail" else compute_release_status(values))
+    release = compute_release_status(values, record.get("overall_result"))
     at = now_iso()
     with db.transaction():
         vmodel.upsert_extra(
@@ -922,15 +953,13 @@ def decide_correction(
             }
             vmodel.upsert_extra(
                 db, record_id, **values, at=at, by=actor["id"])
-            vmodel.set_release_status(
-                db, record_id, compute_release_status(values))
 
         if "measurements" in changes:
             cleaned = measurement_review.clean_edits(db, record, changes["measurements"], actor, correction["reason"])
             measurement_review.apply_edits(db, record, cleaned)
         measurement_review.validate_record(db, vmodel.find(db, record_id))
-        if vmodel.find(db, record_id)["overall_result"] == "fail":
-            vmodel.set_release_status(db, record_id, "unusable")
+        result = vmodel.find(db, record_id)["overall_result"]
+        vmodel.set_release_status(db, record_id, compute_release_status(vmodel.extra_of(db, record_id), result))
 
         vmodel.insert_version(
             db,
@@ -1003,6 +1032,44 @@ def update_record_remark(
     return get_record(db, record_id, actor=actor)
 
 
+def verify_operator_manually(db, *, actor, record_id, operator_id, reason,
+                             expected_version, client_ip=None):
+    with db.transaction():
+        record = vmodel.find(db, record_id)
+        if not record:
+            raise NotFoundError("记录不存在")
+        _require_owner(actor or {}, record)
+        if (actor or {}).get("role") != "operator":
+            raise ForbiddenError("仅记录所属校验人员可补做人员核验")
+        if (record["status"] not in ("draft", "rejected") or
+                record.get("operator_identity_status") != "unverified" or vmodel.operator_identity_review(db, record_id)):
+            raise ConflictError("当前记录无需人工人员核验，请刷新")
+        if type(expected_version) is not int or expected_version != record["version_no"]:
+            raise ConflictError("记录已更新，请刷新后重新核验")
+        reason = str(reason or "").strip()
+        if not reason or reason == "无":
+            raise ValidationError("请填写人员核验依据")
+        person = accounts_model.find_by_id(db, operator_id) if isinstance(operator_id, str) else None
+        if not person or person["status"] != "active" or person["role"] != "operator" or not person["employee_no"]:
+            raise ValidationError("请选择已启用且已配置编号的校验人员")
+        if person["id"] != actor["id"]:
+            raise ConflictError("所选人员与登录人员不一致，请由实际校验人员登录并重新导入录像")
+        at = now_iso()
+        review = {"operatorId": person["id"], "operatorName": person["display_name"],
+                  "employeeNo": person["employee_no"], "reviewedBy": actor["id"],
+                  "reviewedAt": at, "reason": reason}
+        if not evidence.claim_version(db, record_id, expected_version, record["status"]):
+            raise ConflictError("记录已更新，请刷新后重新核验")
+        vmodel.insert_version(db, version_id=new_id(), verification_id=record_id,
+                              version_no=expected_version + 1, change_type="edit", changed_at=at,
+                              changed_by=actor["id"], reason=reason, before_value=vmodel.OPERATOR_IDENTITY_UNVERIFIED,
+                              after_value=json.dumps(review, ensure_ascii=False))
+        audit.record(db, action="correct", actor=actor, target_type="verification",
+                     target_id=record_id, after=review, detail=f"人工核验人员：{reason}",
+                     client_ip=client_ip)
+    return get_record(db, record_id, actor=actor)
+
+
 def submit_record(
     db: SQLiteDatabase,
     *,
@@ -1018,6 +1085,9 @@ def submit_record(
         raise ConflictError(
             f"当前状态（{STATUS_LABELS.get(record['status'], record['status'])}）"
             "不能提交复核")
+    if (record.get("operator_identity_status") == "unverified" and
+            not vmodel.operator_identity_review(db, record_id)):
+        raise ConflictError("视频人员未核验，请先在记录详情中完成人工人员核验")
 
     measurements = vmodel.measurements_of(db, record_id)
     if len(measurements) != GROUPS_REQUIRED * REPEATS_REQUIRED:
@@ -1030,7 +1100,6 @@ def submit_record(
         raise ConflictError("总体结论未确定，不能提交复核")
     if vmodel.snapshot_of(db, record_id) is None:
         raise ConflictError("缺少配置快照，不能提交复核")
-    measurement_review.validate_record(db, record)
 
     version_no = int(record["version_no"]) + 1
     change_type = "resubmit" if record["status"] == "rejected" else "submit"
@@ -1040,6 +1109,8 @@ def submit_record(
         if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
             raise ConflictError("记录已更新，请刷新后重新提交")
         measurement_review.validate_record(db, vmodel.find(db, record_id))
+        vmodel.set_release_status(db, record_id, compute_release_status(
+            vmodel.extra_of(db, record_id), record["overall_result"]))
         vmodel.mark_submitted(db, record_id, at=at, by=(actor or {}).get("id"),
                               version_no=version_no)
         vmodel.insert_version(
@@ -1089,7 +1160,6 @@ def confirm_record(
             f"记录必须包含 {GROUPS_REQUIRED * REPEATS_REQUIRED} 次测量，"
             f"实际 {len(measurements)} 次")
 
-    measurement_review.validate_record(db, record)
 
     version_no = int(record["version_no"]) + 1
     at = now_iso()
@@ -1098,6 +1168,8 @@ def confirm_record(
         if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
             raise ConflictError("记录已更新，请刷新后重新确认")
         measurement_review.validate_record(db, vmodel.find(db, record_id))
+        vmodel.set_release_status(db, record_id, compute_release_status(
+            vmodel.extra_of(db, record_id), record["overall_result"]))
         vmodel.mark_confirmed(db, record_id, at=at, by=(actor or {}).get("id"),
                               version_no=version_no)
         vmodel.insert_version(
@@ -1183,7 +1255,7 @@ def _decorate(row: dict) -> dict:
         "versionNo": row.get("version_no"),
         "verifiedOn": row.get("verified_on"),
         "result": row.get("overall_result"),
-        "releaseStatus": row.get("release_status"),
+        "releaseStatus": compute_release_status(row, row.get("overall_result")),
         "resultLabel": RESULT_LABELS.get(row.get("overall_result"),
                                          row.get("overall_result") or "待判定"),
         "balanceSerial": row.get("balance_serial"),
@@ -1287,6 +1359,72 @@ def _measurement_dict(row: dict) -> dict:
     }
 
 
+def _visual_prefill(record, candidates, weights, measurements):
+    """按冻结砝码预填草稿视图，待人工保存时再生成测量明细。"""
+    if record["status"] not in ("draft", "rejected") or len(weights) != 3:
+        return []
+    weights = sorted(weights, key=lambda weight: weight["nominal_g"], reverse=True)
+    occupied = {item["seq"] for item in measurements}
+    used_times = {Decimal(str(item["videoOffsetSec"])) for item in measurements
+                  if item.get("videoOffsetSec") is not None}
+    used_candidates = {((item.get("original") or {}).get("candidate") or {}).get("candidate_id")
+                       for item in measurements}
+    valid = []
+    for candidate in candidates:
+        if candidate.get("display_unit") not in ("g", "mg") or not candidate.get("candidate_id"):
+            continue
+        display = str(candidate.get("display_value", ""))
+        if len(display) > 32 or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", display):
+            continue
+        try:
+            value = Decimal(str(candidate.get("display_value")))
+            offset = Decimal(str(candidate.get("display_reading_timestamp")))
+            if candidate["display_unit"] == "mg":
+                value /= 1000
+            if not value.is_finite() or not offset.is_finite() or not 0 <= offset <= 86400:
+                continue
+        except (InvalidOperation, ValueError, TypeError):
+            continue
+        valid.append((offset, value, candidate))
+    rows = []
+    for offset, value, candidate in sorted(valid, key=lambda entry: entry[0]):
+        if offset in used_times or candidate["candidate_id"] in used_candidates:
+            continue
+        distances = [(abs(value - Decimal(str(weight["nominal_g"]))) / Decimal(str(weight["nominal_g"])), index)
+                     for index, weight in enumerate(weights)]
+        distance, group = min(distances)
+        # 5% 仅用于候选归组，合格判定仍使用记录冻结的容差。
+        if distance > VISUAL_PREFILL_MAX_RELATIVE_DIFFERENCE or sum(d == distance for d, _ in distances) != 1:
+            continue
+        slots = [group * 3 + repeat for repeat in (1, 2, 3) if group * 3 + repeat not in occupied]
+        if not slots:
+            continue
+        seq = slots[0]
+        weight = weights[group]
+        measured_at = None
+        if record.get("video_started_at"):
+            measured_at = (datetime.fromisoformat(record["video_started_at"]) +
+                           timedelta(seconds=float(offset))).isoformat(timespec="seconds")
+        row = _measurement_dict({
+            "seq": seq, "group_index": group + 1, "repeat_index": (seq - 1) % 3 + 1,
+            "nominal_g": weight["nominal_g"], "raw_display_value": str(candidate["display_value"]),
+            "raw_display_unit": candidate["display_unit"],
+            "decimal_places": len(str(candidate["display_value"]).split(".")[1]) if "." in str(candidate["display_value"]) else 0,
+            "normalized_g": float(value), "lower_limit_g": weight["lower_limit_g"],
+            "upper_limit_g": weight["upper_limit_g"],
+            "judgement": judge(value, weight["lower_limit_g"], weight["upper_limit_g"]),
+            "measured_at": measured_at, "video_offset_sec": float(offset),
+            "confidence": candidate.get("confidence"), "needs_review": 1, "is_corrected": 0,
+            "original_json": json.dumps({"source": "visual_prefill", "candidate": candidate}),
+        })
+        row.update(isPrefilled=True, candidateId=candidate["candidate_id"])
+        rows.append(row)
+        occupied.add(seq)
+        used_times.add(offset)
+        used_candidates.add(candidate["candidate_id"])
+    return rows
+
+
 def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dict:
     record = vmodel.find(db, record_id)
     if record is None:
@@ -1322,10 +1460,24 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
                 item["groupIndex"] = group
                 item["seq"] = (group - 1) * 3 + item["repeatIndex"]
         measurements.sort(key=lambda item: item["seq"])
+    candidates = json.loads(record.get("visual_candidates") or "[]")
+    recognition = frozen.get("recognition") or {}
+    if recognition.get("recognition_mode") == "visual_candidates" or (not recognition.get("recognition_mode") and not measurements):
+        measurements.extend(_visual_prefill(record, candidates, snapshot_weights, measurements))
+        measurements.sort(key=lambda item: item["seq"])
+    measurement_review.add_video_observations(measurements, frozen.get("measurementObservations") or {}, candidates)
     versions = vmodel.versions_of(db, record_id)
+    identity_review = None
+    if record.get("operator_identity_status") == "unverified":
+        identity_review = json.loads(vmodel.operator_identity_review(db, record_id) or "null")
     for version in versions:
         version["changeLabel"] = CHANGE_LABELS.get(version["change_type"],
                                                    version["change_type"])
+        if version["change_type"] == "edit" and (version.get("after_value") or "").startswith("{"):
+            detail = json.loads(version["after_value"])
+            if detail.get("retake_seqs"):
+                version["changeLabel"] = "重测留痕"
+                version["retakeSeqs"] = detail["retake_seqs"]
     video = vmodel.video_of(db, record_id)
     task = task_model.by_record(db, record_id)
     extra = vmodel.extra_of(db, record_id)
@@ -1345,7 +1497,9 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
     header = {
         "id": record["id"],
         "frozenContext": frozen,
-        "visualCandidates": json.loads(record.get("visual_candidates") or "[]"),
+        "visualCandidates": candidates,
+        "tailMeasurementCandidate": measurement_review.tail_measurement_candidate(frozen),
+        "recognitionEvidence": frozen.get("recognition") or {},
         "pdfs": evidence.pdfs(db, record_id),
         "revisions": [{"versionNo": r["version_no"], "createdAt": r["created_at"]}
                       for r in evidence.revisions(db, record_id)],
@@ -1359,8 +1513,16 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
         "overallResult": record["overall_result"],
         "resultLabel": RESULT_LABELS.get(record["overall_result"],
                                          record["overall_result"] or "待判定"),
-        "releaseStatus": record["release_status"],
+        "releaseStatus": compute_release_status(extra, record["overall_result"]),
         "operatorIdentityStatus": record.get("operator_identity_status"),
+        "operatorIdentityReview": identity_review,
+        "operatorIdentityOptions": [
+            {"id": user["id"], "name": user["display_name"], "employeeNo": user["employee_no"]}
+            for user in accounts_model.list_users(db)
+            if user["role"] == "operator" and user["status"] == "active" and user["employee_no"]
+        ] if (record.get("operator_identity_status") == "unverified"
+              and not identity_review and record["status"] in ("draft", "rejected")
+              and (actor or {}).get("role") == "operator" and actor["id"] == record["operator_id"]) else [],
         "videoOperatorNo": record.get("video_operator_no"),
         "template": template_service.template_for_record(db, record),
         "extra": {
@@ -1387,7 +1549,8 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
             "model": record["balance_model"],
             "rangeType": record["balance_range_type"],
         },
-        "weightSet": {"id": record["weight_set_id"], "setNo": record["weight_set_no"]},
+        "weightSet": {"id": record["weight_set_id"], "setNo": record["weight_set_no"],
+                      "calibrationDueOn": (frozen.get("weightSet") or {}).get("calibration_due_on")},
         "operator": {"id": record["operator_id"], "name": record["operator_name"],
                      "loginName": record["operator_login"]},
         "reviewer": {"id": record["reviewer_id"], "name": record["reviewer_name"],

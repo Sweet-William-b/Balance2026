@@ -107,7 +107,7 @@ def _method_check(value) -> str:
 
 
 def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
-                        record_id: str, client_ip: str | None = None) -> dict:
+                        record_id: str, client_ip: str | None = None, log_export: bool = True) -> dict:
     role = (actor or {}).get("role")
     if role != "reviewer":
         raise ForbiddenError("仅复核确认人员可以导出单日记录")
@@ -116,7 +116,7 @@ def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
     record = data["record"]
     if record["status"] != "confirmed":
         raise ConflictError("仅已确认记录可以导出单日记录")
-    measurement_review.validate_record(db, verification_service.vmodel.find(db, record_id))
+    measurement_review.validate_record(db, verification_service.vmodel.find(db, record_id), check_video=False)
 
     revisions = evidence.revisions(db, record_id)
     saved = next((r for r in revisions if r["version_no"] == record["versionNo"]), None)
@@ -146,11 +146,12 @@ def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
 
     method = (balance or {}).get("internal_calibration_method")
     filename = f"{record['recordNo']}_v{record['versionNo']}_单日天平校验记录"
-    audit.record(
-        db, action="export", actor=actor, target_type="verification",
-        target_id=record_id,
-        detail=f"准备单日记录打印页 {record['recordNo']}；PDF 保存和归档另行确认",
-        client_ip=client_ip)
+    if log_export:
+        audit.record(
+            db, action="export", actor=actor, target_type="verification",
+            target_id=record_id,
+            detail=f"准备单日记录打印页 {record['recordNo']}；PDF 保存和归档另行确认",
+            client_ip=client_ip)
 
     return {
         "filename": filename,
@@ -348,17 +349,20 @@ def render_single_day_html(payload: dict) -> str:
     rendered = []
     before = list(before_measurement)
     after = list(after_measurement)
-    for item in template.get("fields", []):
+    fields = template.get("fields", [])
+    required = {"measurements": "测量数据", "operator": "校验人员签名", "reviewer": "复核确认人签名"}
+    present = {item.get("key") for item in fields}
+    for item in [*fields, *({"key": key, "label": label} for key, label in required.items() if key not in present)]:
         key = item.get("key")
-        if not item.get("visible", True) or key not in values:
+        if key not in values:
             continue
-        if item.get("print") is False:
+        if key not in required and (not item.get("visible", True) or item.get("print") is False):
             continue
         if key == "measurements":
             rendered.append(values[key])
         else:
             height = before.pop(0) if before else (after.pop(0) if after else 23.0)
-            rendered.append(row(_text(labels.get(key, key)), values[key], height))
+            rendered.append(row(_text(labels.get(key) or item.get("label") or key), values[key], height))
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">

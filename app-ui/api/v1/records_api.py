@@ -203,6 +203,8 @@ def _slots(record: dict, measurements: list[dict]) -> list[dict]:
                     item.get("upperLimitG"), 4) or upper_text,
                 "item_result": _result(item.get("judgement")),
                 "needs_review": bool(item.get("needsReview")),
+                "prefilled": bool(item.get("isPrefilled")),
+                "candidate_id": item.get("candidateId"),
                 "anomalies": anomalies,
             })
     return slots
@@ -258,4 +260,8 @@ def get_record(request: Request) -> tuple[int, dict]:
         "task_id": task["id"] if task else None,
         "video_started_at": record.get("videoStartedAt"),
         "time_status": record.get("timeStatus"),
+        "recognition_evidence": record.get("recognitionEvidence") or {},
+        "operator_verification_required": (record.get("operatorIdentityStatus") == "unverified"
+                                           and not record.get("operatorIdentityReview")),
+        "visual_candidates": record.get("visualCandidates") or [],
     }

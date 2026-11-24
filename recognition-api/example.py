@@ -78,12 +78,27 @@ def print_result(result) -> None:
     print()
     print("=" * 78)
     print(f"身份　　：{summary['balance_id']} / {summary['operator_id']}")
-    print(f"匹配　　：{summary['matched']}/{summary['total']}"
-          f"　（未匹配 {summary['unmatched']}）")
+    visual_only = summary["recognition_mode"] == "visual_candidates" or (
+        not summary["total"] and bool(result.visual_candidates))
+    if visual_only:
+        print(f"稳定视觉候选：{summary['visual_candidate_count']} 段")
+    else:
+        print(f"匹配　　：{summary['matched']}/{summary['total']}"
+              f"　（未匹配 {summary['unmatched']}）")
     print(f"时间状态：{summary['time_status']}")
     print(f"耗时　　：{summary['seconds']:.1f} 秒")
     print(f"警告　　：{', '.join(summary['warnings']) or '无'}")
     print("=" * 78)
+
+    if visual_only:
+        for candidate in result.visual_candidates:
+            print(f"{candidate['display_reading_timestamp']:.2f} 秒　"
+                  f"{candidate['display_value']} {candidate['display_unit']}")
+        tail = result.unconfirmed_tail
+        if tail:
+            print(f"片尾未确认　{tail['timestamp']:.2f} 秒　"
+                  f"{tail['display_value']} {tail.get('display_unit') or '单位未知'}")
+        return
 
     rows = result.table()
     if not rows:

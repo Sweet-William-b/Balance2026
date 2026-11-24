@@ -32,6 +32,8 @@ app-ui/runs/
 # 引擎的批处理输出
 engine/outputs/
 outputs/
+# Historical local experiment retained; production entry is main.py.
+engine/balance-baseline/main_trial.py
 *.db
 *.db-wal
 *.db-shm

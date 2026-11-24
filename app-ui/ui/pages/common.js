@@ -252,6 +252,7 @@
     } else {
       input = el('input');
       input.type = field.type || 'text';
+      if (field.step !== undefined) input.step = field.step;
       if (field.placeholder) input.placeholder = field.placeholder;
       if (field.autocomplete) input.autocomplete = field.autocomplete;
     }

@@ -37,8 +37,11 @@ async function evaluate(expression) {
   return data.result.value;
 }
 async function text() { return evaluate('document.body.innerText'); }
-async function shot(name) { const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
-  writeFileSync(path.join(folder, name + '.png'), Buffer.from(result.data, 'base64')); }
+async function shot(name) {
+  await sleep(500);
+  const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  writeFileSync(path.join(folder, name + '.png'), Buffer.from(result.data, 'base64'));
+}
 async function navigate(url) { await send('Page.navigate', { url }); await eventually(() => evaluate('document.readyState === "complete"'), url); }
 async function click(label) {
   await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.getClientRects().length && !b.disabled && b.textContent.trim() === ${JSON.stringify(label)}); if (!b) throw Error('button missing or disabled'); b.click(); })()`);
@@ -62,14 +65,61 @@ try {
   });
   await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }));
   await send('Page.enable'); await send('Runtime.enable');
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.print = () => {}; // CDP 保存 PDF，避免页面自动打印与其并发' });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await login('operator');
+  await evaluate(`location.hash='#/workbench/new'`);
+  await evaluate(`fetch('/api/v1/records/${fixture.draft}').then(r => r.json()).then(detail => {
+    detail.recognition_evidence.recognition_mode = 'visual_candidates';
+    detail.measurements.forEach(item => {
+      item.raw_value = null;
+      item.raw_unit = null;
+      item.normalized_value_g = null;
+      item.normalized_value_g_display = null;
+      item.needs_review = true;
+      item.anomalies = ['missing'];
+    });
+    renderResult(adaptRecord(detail));
+  })`);
+  assert((await evaluate(`document.querySelector('#result-badge').textContent`)).includes('视觉候选'));
+  assert.equal(await evaluate(`document.querySelectorAll('#result-candidates tbody tr').length`), 1);
+  assert((await evaluate(`document.querySelector('#result-candidates').textContent`)).includes('200.0000 g'));
+  assert((await evaluate(`document.querySelector('#result-groups').textContent`)).includes('待补齐'));
+  assert(!(await evaluate(`document.querySelector('#result-groups').textContent`)).includes('0.0000'));
+  checks.push('无声结果展示视觉候选，缺测统计显示待补齐');
+  await shot('silent-result-candidates');
+  await evaluate(`fetch('/api/v1/records/${fixture.prefill}').then(r => r.json()).then(detail => {
+    const result = adaptRecord(detail);
+    renderResult(result);
+    renderIdentity(result);
+  })`);
+  assert.equal(await evaluate(`document.querySelector('#f-operator').value`), '李一');
+  assert.equal(await evaluate(`document.querySelector('#f-date').value`), '2026-11-10');
+  assert.notEqual(await evaluate(`document.querySelector('#f-balance').value`), '—');
+  checks.push('识别完成后校验信息由占位符更新为结果');
+  assert((await evaluate(`document.querySelector('#result-badge').textContent`)).includes('已预填 9 次'));
+  assert((await evaluate(`document.querySelector('#result-badge').textContent`)).includes('待人工核对'));
+  assert((await evaluate(`document.querySelector('#result-rows').textContent`)).includes('200.0000'));
+  await shot('silent-prefilled');
+  await navigate(`http://127.0.0.1:18870/#/review/records/${fixture.prefill}`);
+  await eventually(async () => (await text()).includes('已按冻结台账预填 9 条'), '预填记录详情');
+  await click('核对 / 修正测量');
+  await eventually(() => evaluate(`!!document.querySelector('.modal input[aria-label=第1次示值]')`), '预填测量编辑器');
+  assert.equal(await evaluate(`document.querySelector('.modal input[aria-label=第1次示值]').value`), '200.0000');
+  assert.equal(await evaluate(`document.querySelector('.modal tbody tr select').value`), '0');
+  await click('取消');
+  checks.push('无声候选直接预填测量行，保持待核对并自动带入核对编辑器');
   await evaluate(`location.hash='#/review/records/${fixture.draft}'`);
   await eventually(async () => (await text()).includes('核对 / 修正测量'), '草稿详情');
   assert((await text()).includes('低置信')); checks.push('网页低置信醒目标记'); await shot('draft-low-confidence');
+  assert((await text()).includes('片尾观察 2000.070 mg'));
+  assert((await text()).includes('语音事件与视觉候选数量不同'));
+  checks.push('识别片尾证据及事件数量告警展示');
   await click('核对 / 修正测量');
   await eventually(() => evaluate('!!document.querySelector(".modal input[aria-label=第1次示值]")'), '测量编辑器');
+  assert(await evaluate(`[...document.querySelectorAll('.modal option')].some(n => n.textContent.includes('与上一候选是否为两次称量待核对'))`));
+  checks.push('视觉候选独立性提示');
   await shot('measurement-editor');
   await evaluate(`document.querySelector('.modal textarea[name=reason]').value='浏览器逐项核对合成录像夹具'; document.querySelector('.modal input[aria-label=第1次示值]').value='200000.2000'; [...document.querySelectorAll('.modal tbody tr')][0].querySelectorAll('select')[1].value='mg'; document.querySelector('.modal form').requestSubmit();`);
   await eventually(() => evaluate('!document.querySelector(".modal")'), '保存核对');
@@ -80,7 +130,7 @@ try {
   await evaluate(`document.querySelector('.modal form').requestSubmit()`);
   await eventually(async () => (await text()).includes('待复核') && !(await evaluate('!!document.querySelector(".modal")')), '提交成功'); checks.push('核对后提交');
   if (fixture.silent) {
-    await evaluate(`location.hash='#/review/records/${fixture.silent}'`);
+    await navigate(`http://127.0.0.1:18870/#/review/records/${fixture.silent}`);
     await eventually(async () => (await text()).includes('核对 / 修正测量') && (await text()).includes('识别结果需要人工核对'), '无语音候选草稿');
     await click('核对 / 修正测量');
     await eventually(() => evaluate('document.querySelectorAll(".modal tbody tr").length === 9'), '无语音候选选择');
@@ -101,6 +151,8 @@ try {
   await navigate(`http://127.0.0.1:18870/print/records/${fixture.confirmed}`);
   await eventually(async () => (await text()).includes('50.00005 g'), '打印页保留换算精度');
   const pdf = await send('Page.printToPDF', { printBackground: false, preferCSSPageSize: true, paperWidth: 8.2677, paperHeight: 11.6929 });
+  await evaluate(`const changed = [...document.querySelectorAll('td.value')].find(n => n.textContent.includes('50000.05')); changed.textContent = changed.textContent.replace('50000.05', '50000.06');`);
+  const wrong = await send('Page.printToPDF', { printBackground: false, preferCSSPageSize: true });
   const pdfPath = path.join(folder, 'formal-record.pdf'); writeFileSync(pdfPath, Buffer.from(pdf.data, 'base64')); checks.push('Chrome 实际保存正式 PDF');
   await shot('print-page');
   await navigate(`http://127.0.0.1:18870/#/review/records/${fixture.confirmed}`);
@@ -110,6 +162,12 @@ try {
   const documentNode = await send('DOM.getDocument'); const inputNode = await send('DOM.querySelector', { nodeId: documentNode.root.nodeId, selector: 'input[type=file]' });
   await send('DOM.setFileInputFiles', { nodeId: inputNode.nodeId, files: [pdfPath] });
   const current = await evaluate(`fetch('/api/records/${fixture.confirmed}').then(r=>r.json())`);
+  const mismatch = await evaluate(`fetch('/api/records/${fixture.confirmed}/pdfs', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(${JSON.stringify({versionNo: current.record.versionNo, dataBase64: wrong.data})}),
+  }).then(r => r.json())`);
+  assert(mismatch.message.includes('PDF 内容与当前确认版本不一致'));
+  checks.push('拒绝仅修改一个示值的 PDF');
   await click(`归档到 v${current.record.versionNo}`);
   await eventually(() => evaluate(`fetch('/api/records/${fixture.confirmed}').then(r=>r.json()).then(d => d.record.pdfs.length > 0)`), 'PDF 已持久化');
   await eventually(() => evaluate('[...document.querySelectorAll("summary")].some(n => n.textContent.includes("正式 PDF") && /份 PDF/.test(n.textContent))'), '归档计数更新');

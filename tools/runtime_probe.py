@@ -20,10 +20,19 @@ def main() -> int:
     # Match the production pipeline: Paddle/oneDNN and CTranslate2/OpenMP
     # intentionally run in different processes because their native DLLs conflict.
     modules = ('faster_whisper', 'ctranslate2') if args.asr_only else (
-        'sqlite3', 'ssl', 'tkinter', 'cv2', 'numpy', 'paddle', 'paddleocr', 'pypdfium2')
+        'sqlite3', 'ssl', 'tkinter', 'cv2', 'numpy', 'paddle', 'paddleocr', 'pypdfium2', 'segno')
     for name in modules:
         try:
-            module = importlib.import_module(name)
+            if name == 'paddleocr':
+                engine = Path(os.environ.get('BALANCE_ENGINE') or Path(__file__).resolve().parents[1] / 'engine')
+                sys.path.insert(0, str(engine / 'balance-baseline'))
+                try:
+                    from src.offline_models import load_paddleocr
+                    module = load_paddleocr()
+                finally:
+                    sys.path.pop(0)
+            else:
+                module = importlib.import_module(name)
             result['checks'][name] = str(getattr(module, '__file__', 'builtin'))
             if name == 'tkinter':
                 # Tcl can be tested without opening a window or requiring user input.

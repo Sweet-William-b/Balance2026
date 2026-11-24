@@ -245,6 +245,15 @@ class RecognitionResult:
         return [Measurement(m) for m in self.raw.get("measurements", [])]
 
     @property
+    def visual_candidates(self) -> list[dict[str, Any]]:
+        """有来源时间及原始屏显示值的稳定片段。"""
+        return self.raw.get("visual_candidates", [])
+
+    @property
+    def unconfirmed_tail(self) -> dict[str, Any] | None:
+        return self.raw.get("unconfirmed_tail")
+
+    @property
     def matched(self) -> list[Measurement]:
         return [m for m in self.measurements if m.matched]
 
@@ -268,6 +277,8 @@ class RecognitionResult:
             "total": len(self),
             "matched": len(self.matched),
             "unmatched": len(self.unmatched),
+            "visual_candidate_count": len(self.visual_candidates),
+            "recognition_mode": self.raw.get("recognition_mode"),
             "warnings": self.warnings,
             "time_status": self.time_origin.get("status"),
             "seconds": round(self.seconds, 1),

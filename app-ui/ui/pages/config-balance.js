@@ -112,8 +112,8 @@
           .sort((a, b) => Number(b.maxValueG) - Number(a.maxValueG))
           .forEach((range) => {
             ranges.append(UI.el('div', 'range-line',
-              `${num(range.maxValueG, 3)} g · d ${num(range.divisionMg, 3)} mg`
-              + ` · ±${num(range.tolerancePct, 3)}%`));
+              `${num(range.maxValueG)} g · d ${num(range.divisionMg)} mg`
+              + ` · ±${num(range.tolerancePct)}%`));
           });
       }
       tr.append(ranges);
@@ -150,9 +150,10 @@
   }
 
   function num(value, digits) {
+    if (value == null || value === '') return '—';
     const number = Number(value);
-    if (!isFinite(number)) return '—';
-    return String(Number(number.toFixed(digits === undefined ? 3 : digits)));
+    if (!Number.isFinite(number)) return '—';
+    return digits === undefined ? String(number) : String(Number(number.toFixed(digits)));
   }
 
   function parsePositive(text, label, fallback) {
@@ -245,6 +246,15 @@
         hint: '设备自带序列号，例：DZTP170911C；可后补',
       },
       {
+        name: 'stabilityMarker', label: '设备稳定标志', type: 'select',
+        value: balance?.stabilityMarker || 'unspecified',
+        options: [
+          { value: 'unspecified', label: '未指定' },
+          { value: 'unit_visible', label: '稳定后显示单位' },
+          { value: 'degree_disappears', label: '稳定后 ° 消失' },
+        ],
+      },
+      {
         name: 'internalCalibrationMethod', label: '内部校正方式',
         type: 'select', value: editing
           ? (balance.internalCalibrationMethod || 'manual') : 'manual',
@@ -293,14 +303,17 @@
       { name: 'note', label: '备注', value: editing ? (balance.note || '') : '' },
       {
         name: 'r1Max', label: '量程 1 · Max (g)', required: true, type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].maxValueG : '',
       },
       {
         name: 'r1Div', label: '量程 1 · d (mg)', required: true, type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].divisionMg : '',
       },
       {
         name: 'r1Tol', label: '量程 1 · 容差 (%)', type: 'number',
+        step: 'any',
         value: ranges[0] ? ranges[0].tolerancePct : 0.05,
       },
       {
@@ -317,15 +330,18 @@
       },
       {
         name: 'r2Max', label: '量程 2 · Max (g)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].maxValueG : '',
         hint: '双量程才需要填写；单量程留空',
       },
       {
         name: 'r2Div', label: '量程 2 · d (mg)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].divisionMg : '',
       },
       {
         name: 'r2Tol', label: '量程 2 · 容差 (%)', type: 'number',
+        step: 'any',
         value: ranges[1] ? ranges[1].tolerancePct : '',
       },
       {
@@ -354,6 +370,7 @@
             serialNo: values.serialNo,
             deviceSerial: values.deviceSerial,
             internalCalibrationMethod: values.internalCalibrationMethod,
+            stabilityMarker: values.stabilityMarker,
             defaultWeightSetId: values.defaultWeightSetId,
             templateId: values.templateId,
             usedNominals: parseUsedNominals(values.usedNominalsText),
@@ -416,6 +433,7 @@
     const { wrap, tbody } = UI.table([
       { label: '套装编号', cls: 'mono' },
       { label: '标称值' },
+      { label: '校准有效期至' },
       { label: '状态' },
       { label: '备注' },
       { label: '操作' },
@@ -427,6 +445,8 @@
       tr.append(UI.cell((weightSet.items || [])
         .map((item) => num(item.nominalG, 3))
         .join(' / ') + ' g'));
+      tr.append(UI.cell((weightSet.calibrationDueOn || '未登记') +
+        (weightSet.calibrationExpired ? '（已过期）' : '')));
 
       const status = UI.el('td');
       status.append(UI.badge(
@@ -493,14 +513,16 @@
               ? weightSet.items.map((item) => num(item.nominalG, 3)).join(', ')
               : '200, 50, 10',
           },
+          { name: 'calibrationDueOn', type: 'date', label: '校准有效期至', value: weightSet?.calibrationDueOn || '' },
           { name: 'note', label: '备注', value: editing ? (weightSet.note || '') : '' },
         ],
         onSubmit: async (values) => {
-          const payload = {
-            setNo: values.setNo,
-            nominals: parseNominals(values.nominals),
-            note: values.note,
-          };
+          const nominals = parseNominals(values.nominals);
+          const original = editing ? weightSet.items.map(item => item.nominalG).sort((a, b) => a - b) : [];
+          const payload = { setNo: values.setNo, calibrationDueOn: values.calibrationDueOn, note: values.note };
+          if (!editing || JSON.stringify([...nominals].sort((a, b) => a - b)) !== JSON.stringify(original)) {
+            payload.nominals = nominals;
+          }
           if (editing) {
             await UI.api(`/api/weight-sets/${encodeURIComponent(weightSet.id)}`, {
               method: 'PATCH', body: payload,

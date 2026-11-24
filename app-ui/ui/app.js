@@ -120,6 +120,11 @@ const POLL_INTERVAL_MS = 1000;
 const POLL_MAX_FAILURES = 5;
 const DRAFT_KEY = 'balance-jiaoyan-draft';
 const TASK_KEY = 'balance-jiaoyan-task';
+const ACTIVE_ACCOUNT_KEY = 'balance-jiaoyan-active-account';
+
+function accountStorageKey(key) {
+  return `${key}:${SESSION.user.id}`;
+}
 const RECORD_STATUS_LABEL = {
   draft: '草稿', pending_review: '待复核', confirmed: '已确认', returned: '已退回',
 };
@@ -509,6 +514,10 @@ async function logout() {
   }
   const ok = window.confirm('确定退出登录吗？');
   if (!ok) return;
+  stopPolling();
+  STATE.video = null;
+  clearAll();
+  try { localStorage.removeItem(ACTIVE_ACCOUNT_KEY); } catch (err) { /* ignore */ }
   try {
     await fetch('/api/logout', { method: 'POST' });
   } catch (err) {
@@ -875,8 +884,46 @@ function renderIdentity(result) {
    渲染：完整结果
    ══════════════════════════════════════════════════════════════════════ */
 
+function renderCandidateEvidence(result) {
+  const box = $('result-candidates');
+  clear(box);
+  const candidates = result?.visualCandidates || [];
+  box.classList.toggle('is-hidden', !candidates.length || result.matched === result.total);
+  if (!candidates.length || result.matched === result.total) return;
+  box.append(UI.el('p', 'notice is-warn',
+    `已识别 ${candidates.length} 个视觉稳定候选，请在记录详情中核对砝码组和称量次序。`));
+  const labels = {
+    first_visible_candidate: '首个可见候选，次序待核对',
+    observed_unload: '与上一候选之间观察到回零',
+    independence_not_proven: '独立称量次数待核对',
+  };
+  const { wrap, tbody } = UI.table([
+    { label: '视频位置' }, { label: '候选示值' },
+    { label: '换算值 g' }, { label: '次数证据' },
+  ]);
+  candidates.forEach((candidate) => {
+    const row = UI.el('tr');
+    const time = candidate.display_reading_timestamp ?? candidate.start;
+    const position = UI.el('td');
+    if (Number.isFinite(time)) {
+      position.append(UI.button(`${time.toFixed(1)} s`, {
+        onClick: () => { el.videoPreview.currentTime = time; },
+      }));
+    } else {
+      position.textContent = '—';
+    }
+    row.append(position,
+      UI.el('td', 'mono', `${candidate.display_value} ${candidate.display_unit || ''}`),
+      UI.el('td', 'mono', dash(candidate.measured_value)),
+      UI.el('td', null, labels[candidate.separation_evidence] || '称量次序待核对'));
+    tbody.append(row);
+  });
+  box.append(wrap);
+}
+
 function renderResult(result) {
   STATE.result = result || null;
+  renderCandidateEvidence(result);
 
   if (!result) {
     el.resultCard.classList.add('is-muted');
@@ -892,8 +939,13 @@ function renderResult(result) {
 
   el.resultCard.classList.remove('is-muted');
   el.resultBadge.classList.remove('is-hidden');
-  el.resultBadge.className = `badge ${result.matched === result.total ? 'badge-ok' : 'badge-amber'}`;
-  el.resultBadge.textContent = result.matched === result.total ? '全部匹配' : `部分匹配 ${result.matched}/${result.total}`;
+  const prefilled = (result.measurements || []).filter(item => item.prefilled).length;
+  const visualReview = result.recognitionMode === 'visual_candidates'
+    && (result.matched < result.total || result.measurements.some(item => item.needsReview));
+  el.resultBadge.className = `badge ${result.matched === result.total && !visualReview ? 'badge-ok' : 'badge-amber'}`;
+  el.resultBadge.textContent = prefilled ? `已预填 ${prefilled} 次 · 待人工核对` : visualReview
+    ? `待核对 · ${(result.visualCandidates || []).length} 个视觉候选`
+    : result.matched === result.total ? '全部匹配' : `部分匹配 ${result.matched}/${result.total}`;
   el.btnNext.disabled = false;
 
   // 概要
@@ -901,7 +953,7 @@ function renderResult(result) {
   [
     ['天平编号', result.balanceId || '未识别'],
     ['人员编号', result.operatorId || '未识别'],
-    ['称量匹配', `${result.matched} / ${result.total}`],
+    [visualReview ? '测量已有读数' : '称量匹配', `${result.matched} / ${result.total}`],
     ['处理耗时', formatDuration(result.seconds)],
     ['时间状态', TIME_STATUS_LABEL[result.timeStatus] || dash(result.timeStatus)],
   ].forEach(([k, v]) => {
@@ -977,10 +1029,13 @@ function renderResult(result) {
     box.className = 'group';
     const title = document.createElement('div');
     title.className = 'g-title';
-    title.textContent = `标准 ${g.standard.toFixed(1)} g · ${g.count} 次`;
+    title.textContent = g.expectedCount === undefined
+      ? `标准 ${g.standard.toFixed(1)} g · ${g.count} 次`
+      : `标准 ${g.standard.toFixed(1)} g · ${g.count}/${g.expectedCount} 次有读数`;
     box.appendChild(title);
-    [['组内极差', `${g.spreadMg.toFixed(4)} mg`],
-     ['平均偏差', `${g.meanMg >= 0 ? '+' : ''}${g.meanMg.toFixed(4)} mg`]].forEach(([k, v]) => {
+    [['组内极差', Number.isFinite(g.spreadMg) ? `${g.spreadMg.toFixed(4)} mg` : '待补齐'],
+     ['平均偏差', Number.isFinite(g.meanMg)
+       ? `${g.meanMg >= 0 ? '+' : ''}${g.meanMg.toFixed(4)} mg` : '待补齐']].forEach(([k, v]) => {
       const row = document.createElement('div');
       row.className = 'g-row';
       const kk = document.createElement('span'); kk.textContent = k;
@@ -1127,16 +1182,23 @@ function toIsoWithOffset(value) {
 
 function saveTaskState() {
   try {
-    localStorage.setItem(TASK_KEY, JSON.stringify({
+    localStorage.setItem(accountStorageKey(TASK_KEY), JSON.stringify({
+      userId: SESSION.user.id,
       id: STATE.taskId,
       startedAt: STATE.taskStartedAt,
       video: STATE.video,
     }));
+    localStorage.removeItem(TASK_KEY);
   } catch (err) { /* 本地存储不可用不影响任务 */ }
 }
 
 function readTaskState() {
   try {
+    const scoped = localStorage.getItem(accountStorageKey(TASK_KEY));
+    if (scoped) {
+      const saved = JSON.parse(scoped);
+      return saved.userId === SESSION.user.id ? saved : null;
+    }
     const raw = localStorage.getItem(TASK_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch (err) {
@@ -1145,7 +1207,10 @@ function readTaskState() {
 }
 
 function clearTaskState() {
-  try { localStorage.removeItem(TASK_KEY); } catch (err) { /* ignore */ }
+  try {
+    localStorage.removeItem(accountStorageKey(TASK_KEY));
+    localStorage.removeItem(TASK_KEY);
+  } catch (err) { /* ignore */ }
 }
 
 function taskErrorMessage(data, fallback) {
@@ -1208,7 +1273,8 @@ function adaptRecord(detail) {
       : null,
     status: item.raw_value === null ? 'unmatched' : 'matched',
     relation: item.measurement_time || '',
-    reason: (item.anomalies || []).join(' / '),
+    reason: item.prefilled ? '视觉候选预填，待人工核对' : (item.anomalies || []).join(' / '),
+    prefilled: Boolean(item.prefilled),
     needsReview: Boolean(item.needs_review),
   }));
 
@@ -1224,16 +1290,19 @@ function adaptRecord(detail) {
       .map((item) => (item.measured - standard) * 1000);
     return {
       standard,
-      count: items.length,
-      spreadMg: deviations.length
-        ? Math.max(...deviations) - Math.min(...deviations) : 0,
-      meanMg: deviations.length
-        ? deviations.reduce((sum, value) => sum + value, 0) / deviations.length : 0,
+      count: deviations.length,
+      expectedCount: items.length,
+      spreadMg: deviations.length && deviations.length === items.length
+        ? Math.max(...deviations) - Math.min(...deviations) : null,
+      meanMg: deviations.length && deviations.length === items.length
+        ? deviations.reduce((sum, value) => sum + value, 0) / deviations.length : null,
     };
   });
 
   const warnings = [];
-  if ((detail.measurements || []).some((item) => item.needs_review)) {
+  if ((detail.measurements || []).some((item) => item.prefilled)) {
+    warnings.push('视觉候选已预填，请核对砝码组、次数和示值后保存');
+  } else if ((detail.measurements || []).some((item) => item.needs_review)) {
     warnings.push('存在缺测或待人工核对项');
   }
 
@@ -1252,6 +1321,9 @@ function adaptRecord(detail) {
     matched: measurements.filter((item) => item.status === 'matched').length,
     total: measurements.length,
     seconds: STATE.lastProgress?.elapsed ?? 0,
+    recognitionMode: detail.recognition_evidence?.recognition_mode
+      || (measurements.some(item => item.prefilled) ? 'visual_candidates' : null),
+    visualCandidates: detail.visual_candidates || [],
     warnings,
     measurements,
     groups: groupRows,
@@ -1259,8 +1331,10 @@ function adaptRecord(detail) {
 }
 
 async function syncTaskRecord(recordId) {
+  const userId = SESSION.user?.id;
   const resp = await apiFetch(`/api/v1/records/${encodeURIComponent(recordId)}`);
   const detail = await resp.json().catch(() => ({}));
+  if (SESSION.user?.id !== userId) return;
   if (!resp.ok) {
     throw new Error(taskErrorMessage(detail, `读取记录失败（HTTP ${resp.status}）`));
   }
@@ -1272,16 +1346,19 @@ async function syncTaskRecord(recordId) {
   if (el.recordRemark) {
     el.recordRemark.value = (detail.remark || '').trim() || '无';
   }
-  STATE.recordReady = detail.overall_result !== null
+  const measurementsReady = detail.overall_result !== null
     && adapted.matched === adapted.total
     && !(detail.measurements || []).some(item => item.needs_review);
+  STATE.recordReady = measurementsReady && !detail.operator_verification_required;
   STATE.recordSubmitted = detail.record_status !== 'draft';
   if (el.recordHint) {
     el.recordHint.textContent = `记录 ${detail.record_no}`
       + ` · ${RECORD_STATUS_LABEL[detail.record_status] || detail.record_status}`
-      + (STATE.recordReady ? '' : ' · 识别不完整，需人工核对');
+      + (measurementsReady ? '' : ' · 测量待补齐或核对')
+      + (detail.operator_verification_required ? ' · 请先人工核验人员' : '');
     const open = document.createElement('button'); open.type = 'button'; open.className = 'btn btn-ghost';
-    open.textContent = '核对测量 / 填写使用前条件';
+    open.textContent = detail.operator_verification_required
+      ? '打开详情核验人员' : '核对测量 / 填写使用前条件';
     open.addEventListener('click', () => openRecord(detail.record_id));
     el.recordHint.append(document.createTextNode('　'), open);
   }
@@ -1299,8 +1376,9 @@ function lockForRun() {
   el.btnRun.disabled = true;
   el.btnPick.disabled = true;
   el.btnSample.disabled = true;
-  // 协议没有任务取消接口；识别队列在后台继续，界面不提供「中止」
-  el.btnStop.classList.add('is-hidden');
+  el.btnStop.classList.remove('is-hidden');
+  el.btnStop.disabled = !STATE.taskId;
+  el.btnStop.textContent = '中止';
 }
 
 function unlockAfterRun() {
@@ -1360,6 +1438,7 @@ async function startRun() {
     }
 
     STATE.taskId = data.task_id;
+    el.btnStop.disabled = false;
     STATE.video.task_video_url = data.video_url;
     STATE.taskStartedAt = Date.now();
     saveTaskState();
@@ -1387,16 +1466,27 @@ function stopPolling() {
 
 async function pollOnce() {
   if (!STATE.taskId) return;
+  const taskId = STATE.taskId;
   try {
     const resp = await apiFetch(
-      `/api/v1/tasks/${encodeURIComponent(STATE.taskId)}`, { cache: 'no-store' });
+      `/api/v1/tasks/${encodeURIComponent(taskId)}`, { cache: 'no-store' });
     const data = await resp.json().catch(() => ({}));
+    if (STATE.taskId !== taskId) return;
+    if (resp.status === 403 || resp.status === 404) {
+      clearTaskState();
+      STATE.video = null;
+      clearAll();
+      unlockAfterRun();
+      showNotice('任务已失效或无权访问，请重新选择视频。', 'info');
+      return;
+    }
     if (!resp.ok) {
       throw new Error(taskErrorMessage(data, `HTTP ${resp.status}`));
     }
     STATE.pollFailures = 0;
     applyTask(data);
   } catch (err) {
+    if (STATE.taskId !== taskId) return;
     STATE.pollFailures += 1;
     if (STATE.pollFailures >= POLL_MAX_FAILURES) {
       stopPolling();
@@ -1410,6 +1500,9 @@ async function pollOnce() {
 }
 
 function applyTask(task) {
+  if (task.cancel_requested) {
+    el.btnStop.textContent = '正在中止…';
+  }
   if (STATE.video && task.video_url) {
     STATE.video.task_video_url = task.video_url;
     if (!el.videoPreview.getAttribute('src') || el.videoPreview.error) updateVideoPreview(task.video_url);
@@ -1499,6 +1592,14 @@ async function finishTask(task) {
   unlockAfterRun();
 
   if (task.status === 'failed') {
+    if (task.error?.code === 'TASK_CANCELLED') {
+      clearTaskState();
+      clearTaskError();
+      setPhase('stopped');
+      renderProgress({ ...STATE.lastProgress, status: 'stopped' });
+      showNotice('识别任务已中止，可重新选择视频。', 'info');
+      return;
+    }
     setPhase('failed');
     const err = task.error || {};
     showTaskFailure(err.code || 'TASK_FAILED', task.id);
@@ -1527,7 +1628,23 @@ async function finishTask(task) {
 }
 
 async function stopRun() {
-  showNotice('手机接口任务不支持中止；任务已在后台队列中继续处理。', 'info');
+  if (!STATE.taskId || !STATE.running) return;
+  const taskId = STATE.taskId;
+  const userId = SESSION.user?.id;
+  el.btnStop.disabled = true;
+  try {
+    const response = await apiFetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    const task = await response.json().catch(() => ({}));
+    if (STATE.taskId !== taskId || SESSION.user?.id !== userId) return;
+    if (!response.ok) throw new Error(taskErrorMessage(task, '中止失败'));
+    applyTask(task);
+  } catch (err) {
+    if (STATE.taskId === taskId && SESSION.user?.id === userId) showNotice(`中止失败：${err.message}`);
+  } finally {
+    el.btnStop.disabled = false;
+  }
 }
 
 /* ── 提交复核（记录由任务自动生成）────────────────────────────────── */
@@ -1596,6 +1713,20 @@ async function restoreOnBoot() {
 
   const saved = readTaskState();
   if (!saved || !saved.id) return;
+  const userId = SESSION.user.id;
+  try {
+    const response = await apiFetch(`/api/v1/tasks/${encodeURIComponent(saved.id)}`, { cache: 'no-store' });
+    const task = await response.json().catch(() => ({}));
+    if (SESSION.user?.id !== userId) return;
+    if (response.status === 403 || response.status === 404 || (response.ok && task.user_id !== userId)) {
+      clearTaskState();
+      return;
+    }
+    if (!response.ok) throw new Error('任务恢复失败');
+  } catch (err) {
+    if (SESSION.user?.id === userId) showNotice('暂时无法恢复识别任务，请稍后刷新。', 'info');
+    return;
+  }
 
   if (saved.video && !STATE.video) {
     STATE.video = { ...saved.video, preview_url: saved.video.task_video_url || saved.video.preview_url };
@@ -1604,6 +1735,7 @@ async function restoreOnBoot() {
   STATE.taskId = saved.id;
   STATE.taskStartedAt = saved.startedAt || Date.now();
   STATE.taskMessage = null;
+  saveTaskState();
   lockForRun();
   setPhase('queued');
   appendLine(el.log, logRow(`[任务] 继续跟进 ${saved.id}`));
@@ -1620,6 +1752,7 @@ function saveDraft() {
     return;
   }
   const draft = {
+    userId: SESSION.user.id,
     savedAt: new Date().toISOString(),
     videoName: STATE.video ? (STATE.video.name || STATE.video.path) : null,
     videoPath: STATE.video ? STATE.video.path : null,
@@ -1628,7 +1761,8 @@ function saveDraft() {
     matched: STATE.result ? `${STATE.result.matched}/${STATE.result.total}` : null,
   };
   try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    localStorage.setItem(accountStorageKey(DRAFT_KEY), JSON.stringify(draft));
+    localStorage.removeItem(DRAFT_KEY);
   } catch (err) {
     showNotice(`草稿保存失败（浏览器拒绝写入本地存储）：${err.message}`);
     return;
@@ -1640,8 +1774,10 @@ function saveDraft() {
 
 function readDraft() {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    return raw ? JSON.parse(raw) : null;
+    localStorage.removeItem(DRAFT_KEY);
+    const raw = localStorage.getItem(accountStorageKey(DRAFT_KEY));
+    const draft = raw ? JSON.parse(raw) : null;
+    return draft?.userId === SESSION.user.id ? draft : null;
   } catch {
     return null;
   }
@@ -1836,6 +1972,15 @@ async function boot() {
   } catch (err) {
     return;
   }
+
+  window.addEventListener('storage', (event) => {
+    if (event.key !== ACTIVE_ACCOUNT_KEY || event.newValue === SESSION.user?.id) return;
+    STATE.video = null;
+    clearAll();
+    SESSION.user = null;
+    location.replace('/login.html?reason=expired');
+  });
+  try { localStorage.setItem(ACTIVE_ACCOUNT_KEY, SESSION.user.id); } catch (err) { /* ignore */ }
 
   // ② 路由：地址栏里已有 hash 就停在那儿（刷新保持位置），否则去角色默认入口
   const landingKey = keyFromRoute(session.landing) || 'workbench.new';

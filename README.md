@@ -15,6 +15,10 @@
 
 ---
 
+## CPU 视频识别适配（2026-11-17）
+
+无语音、克/毫克切换、淡小数点识别与 CPU 推断优化见 [识别适配说明](docs/CPU_RECOGNITION_ADAPTATION.md)；本地运行与验证进度见 [工作日志](docs/CPU_RECOGNITION_WORKLOG.md)。识别入口仍为 `engine/balance-baseline/main.py`。
+
 ## 2026-11-10 验收修复版
 
 完整离线包的解压启动、手机联机、模型准备和打包流程见 [离线部署与发布说明](docs/offline-deployment.md)。`JH/release-packaging` 正在实现该发布流程；源码仓库与历史 20261102 Release 本身不包含完整 Python 运行环境。

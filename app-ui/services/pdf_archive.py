@@ -2,20 +2,57 @@
 import base64
 import hashlib
 import threading
+import unicodedata
+from html.parser import HTMLParser
 from pathlib import Path
 
 from db import new_id
 from models import evidence
 from . import audit
-from .errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from .errors import ConflictError, ForbiddenError, NotFoundError, ServiceError, ValidationError
 
 MAX_PDF_BYTES = 20 * 1024 * 1024
 _pdf_lock = threading.Lock()
 
 
-def _validate_pages(content):
+class ArchiveWriteError(ServiceError):
+    http_status = 500
+    code = "pdf_archive_write_failed"
+
+
+def _normalized(text):
+    return "".join(unicodedata.normalize("NFKC", text).split())
+
+
+class _PrintRows(HTMLParser):
+    """Extract the visible table rows from the same form the browser prints."""
+
+    def __init__(self, html):
+        super().__init__()
+        self.rows = []
+        self.parts = None
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.parts = []
+
+    def handle_data(self, data):
+        if self.parts is not None:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "tr" and self.parts is not None:
+            row = _normalized("".join(self.parts))
+            if row:
+                self.rows.append(row)
+            self.parts = None
+
+
+def _validate_pages(content, expected_rows):
     from pypdfium2 import PdfDocument, PdfiumError
 
+    lines = []
     # PDFium 的调用需要串行，归档请求可能由不同 HTTP 线程同时处理。
     try:
         with _pdf_lock, PdfDocument(content) as document:
@@ -27,14 +64,33 @@ def _validate_pages(content):
                     width, height = page.get_size()
                     if not (width > 0 and height > 0):
                         raise ValidationError("PDF 含有无效页面")
+                    text = page.get_textpage()
+                    try:
+                        lines.extend(filter(None, map(_normalized, text.get_text_range().splitlines())))
+                    finally:
+                        text.close()
                 finally:
                     page.close()
     except PdfiumError as exc:
         raise ValidationError("PDF 无法打开或页面损坏，请重新保存后上传") from exc
 
+    # A cell can wrap across lines. Match each printed row exactly and in order.
+    index = 0
+    for expected in expected_rows:
+        while index < len(lines) and not expected.startswith(lines[index]):
+            index += 1
+        row = ""
+        while index < len(lines) and len(row) < len(expected):
+            row += lines[index]
+            index += 1
+        if row != expected:
+            raise ValidationError("PDF 内容与当前确认版本不一致，请从本记录重新保存 PDF 后上传")
+
 
 def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
+    from models import verification as vm
     from .verification import get_record
+    from .record_print import build_print_payload, render_single_day_html
     path = None
     try:
         if (actor or {}).get("role") != "reviewer":
@@ -51,18 +107,25 @@ def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
             raise ValidationError("PDF 文件编码不正确")
         if len(content) > MAX_PDF_BYTES or not content.startswith(b"%PDF-") or b"%%EOF" not in content[-2048:]:
             raise ValidationError("请上传完整 PDF 文件（最大 20 MB）")
-        _validate_pages(content)
+        payload = build_print_payload(db, actor=actor, record_id=record_id, log_export=False)
+        if payload["record"]["versionNo"] != version:
+            raise ConflictError("记录版本已变化，请重新导出当前正式版本")
+        _validate_pages(content, _PrintRows(render_single_day_html(payload)).rows)
         digest = hashlib.sha256(content).hexdigest()
-        for item in evidence.pdfs(db, record_id):
-            if item["version_no"] == version and item["sha256"] == digest:
-                return item
-        file_id = new_id()
-        folder = db.path.parent / "files" / "pdf"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{file_id}.pdf"
-        with path.open("xb") as target:
-            target.write(content)
         with db.transaction():
+            current = vm.find(db, record_id)
+            if not current or current["status"] != "confirmed" or current["version_no"] != version:
+                raise ConflictError("记录状态或版本已变化，请重新导出当前正式版本")
+            for item in evidence.pdfs(db, record_id):
+                if item["version_no"] == version and item["sha256"] == digest:
+                    return item
+            file_id = new_id()
+            folder = db.path.parent / "files" / "pdf"
+            folder.mkdir(parents=True, exist_ok=True)
+            destination = folder / f"{file_id}.pdf"
+            with destination.open("xb") as target:
+                path = destination
+                target.write(content)
             evidence.save_revision(db, record_id, version, data)
             evidence.attach_pdf(db, file_id, record_id, version, path.resolve(), len(content), digest)
             audit.record(db, action="export", actor=actor, target_type="verification", target_id=record_id,
@@ -70,10 +133,16 @@ def archive(db, *, actor, record_id, version, data_base64, client_ip=None):
                          detail="正式 PDF 已归档", client_ip=client_ip)
         return {"id": file_id, "version_no": version, "sha256": digest, "size_bytes": len(content)}
     except Exception as exc:
-        if path and path.is_file():
-            path.unlink()
+        detail = f"PDF 归档失败：{str(exc)[:300]}"
+        if path:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                detail += f"；临时文件清理失败：{str(cleanup_error)[:150]}"
         audit.record(db, action="export", result="failed", actor=actor, target_type="verification",
-                     target_id=record_id, detail=f"PDF 归档失败：{str(exc)[:300]}", client_ip=client_ip)
+                     target_id=record_id, after={"version": version}, detail=detail, client_ip=client_ip)
+        if isinstance(exc, OSError):
+            raise ArchiveWriteError("PDF 无法写入归档目录，请恢复目录写入权限或磁盘空间后重试") from exc
         raise
 
 

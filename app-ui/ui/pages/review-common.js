@@ -209,6 +209,26 @@
           'num subtle'));
         const judge = UI.el('td');
         judge.append(judgeBadge(item.judgement, item.judgementLabel));
+        const range = item.rangeObservation;
+        if (range?.mismatch) {
+          const basis = range.basis === 'configured' ? '台账' : '最小可用量程估算';
+          judge.append(UI.el('div', 'card-note',
+            `量程待核对（${basis}） · ${range.expectedMaxG} g 预期 ${range.expectedDivisionMg} mg，画面推算 ${range.displayDivisionMg} mg`));
+        }
+        const frame = item.videoObservation;
+        if (frame) {
+          const details = [];
+          if (frame.intervalSeconds != null) details.push(`稳定区间 ${frame.intervalSeconds} 秒`);
+          if (frame.displaySeconds != null) details.push(`同一示值 ${Number(frame.displaySeconds).toFixed(1)} 秒`);
+          if (frame.unitSource === 'recent_same_roi') details.push('本帧单位待核对');
+          else if (frame.unitSource && frame.unitSource !== 'unknown') details.push('识别到单位');
+          if (frame.unstableSymbolObserved) details.push('OCR 观察到 °，请核对设备稳定标志');
+          else if (frame.configuredMarker === 'degree_disappears') details.push('请回看 ° 是否消失');
+          if (frame.configuredMarker === 'unit_visible' && (!frame.unitSource || frame.unitSource === 'unknown')) {
+            details.push('请回看本帧是否已显示单位');
+          }
+          if (details.length) judge.append(UI.el('div', 'card-note', details.join(' · ')));
+        }
         if (item.needsReview) {
           judge.append(UI.badge(item.anomalies && item.anomalies.includes('low_confidence')
             ? '低置信待核对' : '待核对', 'amber'));
@@ -257,6 +277,9 @@
       tr.append(UI.cell(UI.fmtDateTime(version.changed_at)));
       const detail = UI.el('td', 'version-detail');
       detail.append(UI.el('span', null, version.reason || version.changeLabel || '记录状态更新'));
+      if (version.retakeSeqs?.length) {
+        detail.append(UI.el('p', 'card-note', `重测第 ${version.retakeSeqs.join('、')} 次，原尝试保存在修改前记录。`));
+      }
       if (version.before_value || version.after_value) {
         const changes = UI.el('details', 'change-details');
         changes.append(UI.el('summary', null, '查看变更'));

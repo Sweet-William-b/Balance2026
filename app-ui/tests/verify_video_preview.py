@@ -1,5 +1,6 @@
 """选中后及识别期间的视频预览：鉴权、Range、任务持久化。"""
 import json
+import socket
 import sys
 import tempfile
 import threading
@@ -7,7 +8,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
@@ -16,6 +17,15 @@ from db.seed_demo import seed_database
 from models import tasks, verification
 from services import video_preview
 from server import Handler, ThreadingHTTPServer
+
+
+class PreviewHandler(Handler):
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            from db import get_db
+            get_db().close()
 
 
 class PreviewTests(unittest.TestCase):
@@ -28,7 +38,7 @@ class PreviewTests(unittest.TestCase):
         cls.video = Path(cls.tmp.name) / "selected.mp4"
         cls.content = bytes(range(256)) * 16
         cls.video.write_bytes(cls.content)
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PreviewHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True); cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
         cls.cookies = {}
@@ -62,6 +72,63 @@ class PreviewTests(unittest.TestCase):
             status, raw, _ = self.call("GET", "/api/pick", user="operator")
         self.assertEqual(status, 200)
         return json.loads(raw)["preview_url"]
+
+    def test_same_host_request_classification(self):
+        for peer, local, expected in [
+            ("127.0.0.1", "127.0.0.1", True),
+            ("192.168.5.7", "192.168.5.7", True),
+            ("192.168.5.13", "192.168.5.7", False),
+        ]:
+            with self.subTest(peer=peer):
+                handler = object.__new__(Handler)
+                handler.client_address = (peer, 12345)
+                handler.connection = Mock()
+                handler.connection.getsockname.return_value = (local, 8770)
+                handler.path = "/api/v1/tasks/local"
+                handler.headers = {"Host": "127.0.0.1", "X-Forwarded-For": "127.0.0.1"}
+                request = handler.build_request("POST")
+                self.assertEqual(request.is_same_host, expected)
+                self.assertEqual(request.is_local, peer == "127.0.0.1")
+
+    def test_local_task_through_own_lan_address(self):
+        addresses = [entry[4][0] for entry in socket.getaddrinfo(
+            socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM)
+            if not entry[4][0].startswith("127.")]
+        if not addresses:
+            self.skipTest("没有可用的本机局域网 IPv4 地址")
+        address = addresses[0]
+        server = ThreadingHTTPServer((address, 0), PreviewHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        body = {
+            "client_request_id": new_id(), "video_path": str(self.video),
+            "balance_id": self.db.scalar("SELECT id FROM balance LIMIT 1"),
+            "weight_set_id": self.db.scalar("SELECT id FROM weight_set LIMIT 1"),
+            "department": "同机局域网回归", "video_start_time": None,
+        }
+        url = f"http://{address}:{server.server_port}"
+        headers = {"Content-Type": "application/json", "Cookie": self.cookies["operator"]}
+        try:
+            request = urllib.request.Request(url + "/api/v1/tasks/local",
+                data=json.dumps(body).encode(), headers=headers, method="POST")
+            with patch("services.tasks._probe_video", return_value={"duration": 10}):
+                with opener.open(request, timeout=5) as response:
+                    self.assertEqual(response.status, 201)
+                    task = json.load(response)
+                    self.assertEqual(task["status"], "queued")
+            with opener.open(url + "/api/setup/status", timeout=5) as response:
+                self.assertFalse(json.load(response)["allowedFromHere"])
+            with patch.object(Handler, "client_ip", return_value="192.0.2.13"):
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    opener.open(request, timeout=5)
+                self.assertEqual(raised.exception.code, 422)
+                self.assertIn("本地文件任务只能在本机创建",
+                              raised.exception.read().decode("utf-8"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
 
     def test_selected_video_range_and_head(self):
         url = self.selected_url()

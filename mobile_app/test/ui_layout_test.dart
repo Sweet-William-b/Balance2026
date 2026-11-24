@@ -39,7 +39,12 @@ class PreviewApi extends Api {
     if (path == '/balances') {
       return {
         'items': [
-          {'id': 'b1', 'name': 'F001 天平（排版样例）'},
+          {
+            'id': 'b1',
+            'name': 'F001 天平（排版样例）',
+            'default_weight_set_id': 'w1',
+            'used_nominals_g': [100, 50, 20],
+          },
         ],
       };
     }
@@ -246,6 +251,15 @@ void main() {
     expect(find.text('采集信息'), findsOneWidget);
     expect(find.text('上传到电脑'), findsOneWidget);
     expect(tester.getBottomRight(find.text('上传到电脑')).dy, lessThan(640));
+    expect(picker.calls, 0);
+    await tester.tap(find.byKey(const ValueKey('balancenull1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('F001 天平（排版样例）').last);
+    await tester.pumpAndSettle();
+    expect(find.text('取用 100 g、50 g、20 g'), findsOneWidget);
+    await tester.ensureVisible(find.text('拍摄视频'));
+    await tester.tap(find.text('拍摄视频'));
+    await tester.pumpAndSettle();
     expect(picker.calls, 1);
     expect(picker.lastSource, ImageSource.camera);
     await capture('collection-form');
@@ -304,13 +318,16 @@ void main() {
           ),
         ),
       );
-      for (var i = 0; i < 30 && find.text('替换当前视频？').evaluate().isEmpty; i++) {
+      for (var i = 0; i < 30 && find.text('重新拍摄').evaluate().isEmpty; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 30)),
         );
         await tester.pump();
       }
       await tester.pump(const Duration(milliseconds: 300));
+      await tester.ensureVisible(find.text('重新拍摄'));
+      await tester.tap(find.text('重新拍摄'));
+      await tester.pump(const Duration(milliseconds: 350));
       expect(find.text('替换当前视频？'), findsOneWidget);
       expect(picker.calls, 0);
       await tester.tap(find.text('保留原视频'));

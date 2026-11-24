@@ -83,6 +83,8 @@ ROUTES: tuple[Route, ...] = (
           ("verification.edit_own",)),
     Route("PATCH", "/api/records/{id}/measurements", records_api.measurements,
           ("verification.edit_own",)),
+    Route("POST", "/api/records/{id}/operator-verification", records_api.verify_operator,
+          ("verification.edit_own",)),
     Route("POST", "/api/records/{id}/pdfs", records_api.archive_pdf, ("record.export_pdf",)),
     Route("GET", "/api/pdfs/{id}", records_api.download_pdf,
           ("verification.view_own", "verification.view_all")),

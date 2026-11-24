@@ -1368,13 +1368,9 @@ table.data td { vertical-align: middle; }
 .disclosure-body > input[type="file"] { max-width: 100%; margin: 6px 12px 14px 0; }
 .disclosure-body > .btn + .btn { margin-left: 8px; }
 
-/* 新建校验：空状态不呈现空表、进度与日志容器。 */
+/* 新建校验：校验信息保留字段，结果区和操作按钮按状态呈现。 */
 #result-card.is-muted { display: none; }
-.info-empty { margin: 2px 0 0; padding: 22px 0; color: var(--ink-3); line-height: 1.8; }
-#info-card[data-ready="false"] .balance-list,
-#info-card[data-ready="false"] .form-grid,
 #info-card[data-ready="false"] > .actions { display: none; }
-#info-card[data-ready="true"] .info-empty { display: none; }
 #video-card .dropzone { min-height: 150px; }
 #video-card .dropzone.has-file { min-height: 0; padding: 0; overflow: hidden; background: #111827; border: 1px solid var(--border); }
 #video-card .dz-filled { width: 100%; padding: 0; }
