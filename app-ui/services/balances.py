@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from db import SQLiteDatabase, date_only
@@ -148,6 +149,7 @@ def _balance_view(db: SQLiteDatabase, row: dict) -> dict:
         "department": row.get("department"),
         "rangeType": row.get("range_type"),
         "internalCalibrationMethod": row.get("internal_calibration_method"),
+        "stabilityMarker": row.get("stability_marker") or "unspecified",
         "defaultWeightSetId": row.get("default_weight_set_id"),
         "defaultWeightSetNo": set_row.get("set_no") if set_row else None,
         "templateId": row.get("template_id"),
@@ -173,6 +175,8 @@ def _weight_set_view(db: SQLiteDatabase, row: dict) -> dict:
     return {
         "id": row["id"],
         "setNo": row["set_no"],
+        "calibrationDueOn": row.get("calibration_due_on"),
+        "calibrationExpired": bool(row.get("calibration_due_on") and row["calibration_due_on"] < date_only()),
         "status": row["status"],
         "note": row.get("note"),
         "items": [
@@ -298,6 +302,12 @@ def _used_item_ids(db: SQLiteDatabase, set_id: str | None,
     return result
 
 
+def _stability_marker(value: str | None) -> str | None:
+    if value is not None and value not in ("unspecified", "unit_visible", "degree_disappears"):
+        raise ValidationError("设备稳定标志不受支持")
+    return value
+
+
 def create_balance(
     db: SQLiteDatabase,
     *,
@@ -310,6 +320,7 @@ def create_balance(
     note: str | None = None,
     device_serial: str | None = None,
     internal_calibration_method: str | None = None,
+    stability_marker: str | None = None,
     default_weight_set_id: str | None = None,
     template_id: str | None = None,
     used_nominals: Any = None,
@@ -344,6 +355,7 @@ def create_balance(
             note=_optional_text(note),
             device_serial=device_serial,
             internal_calibration_method=method,
+            stability_marker=_stability_marker(stability_marker),
             default_weight_set_id=set_id,
             template_id=template_id,
             created_by=(actor or {}).get("id"))
@@ -362,7 +374,7 @@ def create_balance(
             db, action="config_change", actor=actor, target_type="balance",
             target_id=balance_id,
             after={"serial_no": serial_no, "device_serial": device_serial,
-                   "internal_calibration_method": method,
+                   "internal_calibration_method": method, "stability_marker": stability_marker,
                    "default_weight_set_id": set_id,
                    "used_nominals": used_nominals,
                    "range_type": range_type, "ranges": parsed},
@@ -383,6 +395,7 @@ def update_balance(
     note: str | None = None,
     device_serial: str | None = None,
     internal_calibration_method: str | None = None,
+    stability_marker: str | None = None,
     default_weight_set_id: str | None = None,
     template_id: str | None = None,
     used_nominals: Any = None,
@@ -436,6 +449,7 @@ def update_balance(
             rule_version=rule_version, note=note,
             device_serial=device,
             internal_calibration_method=method,
+            stability_marker=_stability_marker(stability_marker),
             default_weight_set_id=set_id,
             template_id=template_id,
             updated_by=(actor or {}).get("id"))
@@ -495,6 +509,19 @@ def set_balance_active(
 # --------------------------------------------------------------------------- #
 # 砝码套装维护
 # --------------------------------------------------------------------------- #
+def _calibration_due_on(value: str | None) -> str | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, str):
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    raise ValidationError("砝码校准有效期须为 YYYY-MM-DD")
+
+
 def create_weight_set(
     db: SQLiteDatabase,
     *,
@@ -502,6 +529,7 @@ def create_weight_set(
     set_no: str,
     nominals: Any,
     note: str | None = None,
+    calibration_due_on: str | None = None,
     client_ip: str | None = None,
 ) -> dict:
     set_no = _required_text(set_no, "砝码套装编号")
@@ -512,13 +540,14 @@ def create_weight_set(
     with db.transaction():
         set_id = weights_model.insert_set(
             db, set_no=set_no, note=_optional_text(note),
+            calibration_due_on=_calibration_due_on(calibration_due_on),
             created_by=(actor or {}).get("id"))
         for nominal in parsed:
             weights_model.insert_item(db, set_id=set_id, nominal_g=nominal)
         audit.record(
             db, action="config_change", actor=actor, target_type="weight_set",
             target_id=set_id,
-            after={"set_no": set_no, "nominals": parsed},
+            after=_weight_set_view(db, weights_model.find_by_id(db, set_id)),
             detail=f"新增砝码套装 {set_no}", client_ip=client_ip)
 
     return get_weight_set(db, set_id)
@@ -531,6 +560,7 @@ def update_weight_set(
     set_id: str,
     nominals: Any = None,
     note: str | None = None,
+    calibration_due_on: str | None = None,
     client_ip: str | None = None,
 ) -> dict:
     row = weights_model.find_by_id(db, set_id)
@@ -551,7 +581,10 @@ def update_weight_set(
 
     with db.transaction():
         weights_model.update_set(
-            db, set_id, note=note, updated_by=(actor or {}).get("id"))
+            db, set_id, note=note,
+            calibration_due_on=(_calibration_due_on(calibration_due_on) or ""
+                                if calibration_due_on is not None else None),
+            updated_by=(actor or {}).get("id"))
         if parsed is not None:
             weights_model.delete_items(db, set_id)
             for nominal in parsed:

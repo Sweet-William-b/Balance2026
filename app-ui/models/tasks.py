@@ -38,14 +38,15 @@ def insert(
     video_start_time: str,
     created_at: str,
     expected_employee_no: str | None = None,
+    collection_context: str | None = None,
 ) -> str:
     db.execute(
         "INSERT INTO recognition_task (id, client_request_id, user_id, source, "
         "balance_id, weight_set_id, department, video_file_id, video_start_time, "
-        "expected_employee_no, status, stage, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, ?)",
+        "expected_employee_no, collection_context, status, stage, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, ?)",
         (task_id, client_request_id, user_id, source, balance_id, weight_set_id,
-         department, video_file_id, video_start_time, expected_employee_no,
+         department, video_file_id, video_start_time, expected_employee_no, collection_context,
          created_at, created_at),
     )
     return task_id

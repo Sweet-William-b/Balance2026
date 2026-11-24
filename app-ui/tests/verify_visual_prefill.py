@@ -17,6 +17,7 @@ from api.v1.records_api import get_record
 
 class VisualPrefillTests(unittest.TestCase):
     def setUp(self):
+        (APP / ".cache").mkdir(exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(dir=APP / ".cache", prefix="prefill-")
         self.db = connect(Path(self.tmp.name) / "balance.db")
         bootstrap(self.db)

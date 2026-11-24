@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from db import SQLiteDatabase
 from models import verification as vmodel
-from services.errors import ForbiddenError, NotFoundError
+from services.errors import ConflictError, ForbiddenError, NotFoundError
 from services.security import has_permission
 
 VIDEO_MIME = {
@@ -68,6 +69,21 @@ def get_video(db: SQLiteDatabase, record_id: str, actor: dict | None) -> dict:
         "mime": mime_for(path, row.get("mime")),
         "sizeBytes": int(size),
     }
+
+
+def record_video_duration(db: SQLiteDatabase, record_id: str) -> float | None:
+    from picker import VideoError, probe_video
+
+    row = vmodel.video_of(db, record_id)
+    if row is None:
+        return None
+    try:
+        duration = probe_video(_safe_path(db, row))["duration"]
+    except (VideoError, NotFoundError, OSError) as exc:
+        raise ConflictError("无法核对原视频时长，请恢复可播放的原视频后重试") from exc
+    if not math.isfinite(duration) or duration <= 0:
+        raise ConflictError("无法读取有效的原视频时长")
+    return duration
 
 
 def metadata(record_id: str, row: dict | None) -> dict | None:

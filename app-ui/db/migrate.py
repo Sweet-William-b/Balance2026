@@ -83,6 +83,8 @@ MIGRATIONS: tuple[Migration, ...] = (
         script="migrations/005_record_template.sql",
     ),
     Migration(6, "验收修复：凭证快照、核对证据、正式版本及 PDF", "migrations/006_acceptance.sql"),
+    Migration(7, "砝码校准有效期与设备稳定标志", "migrations/007_field_checks.sql"),
+    Migration(8, "手机采集检查项与离线时间来源", "migrations/008_collection.sql"),
 )
 
 

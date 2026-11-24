@@ -22,6 +22,7 @@ from recognition_api.recognizer import terminate
 
 class CancellationTests(unittest.TestCase):
     def setUp(self):
+        (APP / ".cache").mkdir(exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(dir=APP / ".cache", prefix="cancel-")
         self.db = connect(Path(self.tmp.name) / "balance.db")
         bootstrap(self.db)
@@ -96,7 +97,12 @@ class CancellationTests(unittest.TestCase):
                 recognizer = Mock()
                 recognizer.recognize.side_effect = recognize
                 with patch("picker.recognizer", return_value=recognizer), patch.object(service, "RUNS_DIR", Path(self.tmp.name) / "runs"), patch.object(service, "_save_result") as save:
-                    self.worker = threading.Thread(target=service._process, args=(self.db, task))
+                    def process_task():
+                        try:
+                            service._process(self.db, task)
+                        finally:
+                            self.db.close()
+                    self.worker = threading.Thread(target=process_task)
                     self.worker.start()
                     self.assertTrue(entered.wait(5))
                     if not late:

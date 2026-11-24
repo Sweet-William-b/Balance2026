@@ -50,6 +50,7 @@ def insert(
     note: str | None = None,
     device_serial: str | None = None,
     internal_calibration_method: str | None = None,
+    stability_marker: str | None = None,
     default_weight_set_id: str | None = None,
     template_id: str | None = None,
     created_by: str | None = None,
@@ -58,11 +59,11 @@ def insert(
     db.execute(
         "INSERT INTO balance (id, serial_no, model, department, range_type, status, "
         "rule_version, note, device_serial, internal_calibration_method, "
-        "default_weight_set_id, template_id, created_at, created_by) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "default_weight_set_id, template_id, stability_marker, created_at, created_by) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (balance_id, serial_no, model, department, range_type, status,
          rule_version, note, device_serial, internal_calibration_method,
-         default_weight_set_id, template_id, now_iso(), created_by),
+         default_weight_set_id, template_id, stability_marker or "unspecified", now_iso(), created_by),
     )
     return balance_id
 
@@ -78,6 +79,7 @@ def update(
     note: str | None = None,
     device_serial: str | None = None,
     internal_calibration_method: str | None = None,
+    stability_marker: str | None = None,
     default_weight_set_id: str | None = None,
     template_id: str | None = None,
     updated_by: str | None = None,
@@ -90,7 +92,7 @@ def update(
         ("note", note), ("device_serial", device_serial),
         ("internal_calibration_method", internal_calibration_method),
         ("default_weight_set_id", default_weight_set_id),
-        ("template_id", template_id),
+        ("template_id", template_id), ("stability_marker", stability_marker),
     ):
         if value is not None:
             sets.append(f"{column} = ?")

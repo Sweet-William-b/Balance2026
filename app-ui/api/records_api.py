@@ -162,7 +162,8 @@ def verify_operator(request: Request) -> tuple[int, dict]:
 def confirm(request: Request) -> tuple[int, dict]:
     payload = verification_service.confirm_record(
         request.db, actor=request.actor, record_id=request.path_param("id"),
-        note=request.get("note"), client_ip=request.client_ip)
+        note=request.get("note"), collection_time_checked=request.get("collectionTimeChecked") is True,
+        client_ip=request.client_ip)
     return 200, {"ok": True, **payload}
 
 

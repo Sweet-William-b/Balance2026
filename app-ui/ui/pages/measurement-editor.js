@@ -49,7 +49,9 @@
         const interval = tail ? `${Number(c.timestamp).toFixed(1)} s`
           : `${Number(c.start).toFixed(1)}–${Number(c.end).toFixed(1)} s`;
         const evidence = tail ? '片尾观察，稳定性待核对'
-          : separationLabels[c.separation_evidence] || '称量次序待核对';
+          : c.possible_continuation
+            ? '与上一候选之间仍读到相近示值，可能是同一次称量'
+            : separationLabels[c.separation_evidence] || '称量次序待核对';
         const option = UI.el('option', null,
           `${c.display_value} ${c.display_unit || '单位待核对'} · ${interval} · ${evidence}`);
         option.value = String(index); select.append(option);
@@ -122,7 +124,8 @@
         if (gaps.length) throw new Error(`${gaps.join('，')}。请选择对应候选或补齐后保存。`);
         const edits = inputs.map(i => ({ seq: i.seq, rawDisplayValue: i.raw.value,
           rawDisplayUnit: i.unit.value, videoOffsetSec: i.offset.value, measuredAt: i.time.value,
-          candidateId: i.select.value === '' ? null : candidates[Number(i.select.value)].candidate_id }));
+          candidateId: i.select.value === '' ? null : candidates[Number(i.select.value)].candidate_id,
+          ...(i.retake?.checked ? { retake: true } : {}) }));
         const confirmed = record.status === 'confirmed';
         await UI.api(`/api/records/${encodeURIComponent(record.id)}/${confirmed ? 'corrections' : 'measurements'}`, {
           method: confirmed ? 'POST' : 'PATCH',
@@ -139,7 +142,7 @@
     const record = data.record;
     if (record.status !== 'confirmed' && !(record.pdfs || []).length && !(record.revisions || []).length) return null;
     const card = UI.card('正式 PDF 归档与历史版本');
-    card.append(UI.el('p', 'card-note', '另存 PDF 后，在此上传并归档到对应版本。'));
+    card.append(UI.el('p', 'card-note', '请上传从本记录打印页另存的 PDF，系统会核对内容和版本。'));
     if (global.Balance.getSession().role === 'reviewer' && record.status === 'confirmed') {
       const input = UI.el('input'); input.type = 'file'; input.accept = 'application/pdf,.pdf'; input.setAttribute('aria-label', '选择正式 PDF');
       const status = UI.el('p', 'card-note');

@@ -121,7 +121,7 @@ class OCR:
                 "context_ocr": context["rec_text"], "context_confidence": float(context["rec_score"]),
                 "decimal_blob_scores": scores}
 
-    def read_unit_regions(self, image, items, timestamp, roi, scale, track_id):
+    def read_unit_regions(self, image, items, timestamp, roi, scale, track_id, geometry_shift=None):
         # Carry only geometry. Recognize the unit again from this frame, without
         # extending the existing deadline for carrying a previously read unit.
         if (track_id != self.region_track or
@@ -129,6 +129,8 @@ class OCR:
                 or any(item["text"].strip().lower() in ("g", "mg", "m") for item in items)):
             return items
         offset = np.asarray(roi[:2], dtype=float)
+        if geometry_shift is not None:
+            offset -= geometry_shift
         polygons = [(np.asarray(r["polygon"])-offset)*scale for r in self.regions if not r["numeric"]]
         h, w = image.shape[:2]
         polygons = [p for p in polygons if (p[:, 0] >= 0).all() and (p[:, 0] < w).all()
@@ -148,15 +150,18 @@ class OCR:
         self.seconds += time.perf_counter()-started
         return items
 
-    def read_tracked(self, image, timestamp, roi, scale, track_id, force_detection=False, allow_unitless=False):
+    def read_tracked(self, image, timestamp, roi, scale, track_id, force_detection=False,
+                     allow_unitless=False, geometry_shift=None):
         """Reuse only text geometry; recognize current pixels at every sample."""
         if force_detection or track_id != self.region_track:
             self.regions = []
             self.unit_detected_at = -float("inf")
         interval = self.config.get("roi_detection_interval_seconds", 0.0)
         if (not force_detection and interval > 0 and self.regions and self.region_track == track_id
-                and timestamp - self.detected_at < interval - 1e-6):
+                and (timestamp - self.detected_at < interval - 1e-6 or geometry_shift is not None)):
             offset = np.asarray(roi[:2], dtype=float)
+            if geometry_shift is not None:
+                offset -= geometry_shift
             regions = self.regions
             polygons = [(np.asarray(region["polygon"]) - offset) * scale for region in regions]
             h, w = image.shape[:2]
@@ -182,7 +187,7 @@ class OCR:
                                == region.get("digits", 0)
                                for item, region in zip(items, regions) if region["numeric"])
                 if complete and any("." in c["corrected_ocr"] for c in found):
-                    items = self.read_unit_regions(image, items, timestamp, roi, scale, track_id)
+                    items = self.read_unit_regions(image, items, timestamp, roi, scale, track_id, geometry_shift)
                     return items
         items = self.read(image)
         items = self.read_unit_regions(image, items, timestamp, roi, scale, track_id)

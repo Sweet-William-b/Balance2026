@@ -34,13 +34,14 @@ def insert_set(
     set_no: str,
     status: str = "active",
     note: str | None = None,
+    calibration_due_on: str | None = None,
     created_by: str | None = None,
 ) -> str:
     set_id = new_id()
     db.execute(
-        "INSERT INTO weight_set (id, set_no, status, note, created_at, created_by) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (set_id, set_no, status, note, now_iso(), created_by),
+        "INSERT INTO weight_set (id, set_no, status, note, calibration_due_on, created_at, created_by) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (set_id, set_no, status, note, calibration_due_on, now_iso(), created_by),
     )
     return set_id
 
@@ -76,12 +77,14 @@ def set_status(db: SQLiteDatabase, set_id: str, *, active: bool,
 
 
 def update_set(db: SQLiteDatabase, set_id: str, *, note: str | None = None,
-               updated_by: str | None = None) -> None:
-    if note is None:
+               calibration_due_on: str | None = None, updated_by: str | None = None) -> None:
+    if note is None and calibration_due_on is None:
         return
     db.execute(
-        "UPDATE weight_set SET note = ?, updated_at = ?, updated_by = ? WHERE id = ?",
-        (note, now_iso(), updated_by, set_id))
+        "UPDATE weight_set SET note = COALESCE(?, note), "
+        "calibration_due_on = CASE WHEN ? IS NULL THEN calibration_due_on ELSE NULLIF(?, '') END, "
+        "updated_at = ?, updated_by = ? WHERE id = ?",
+        (note, calibration_due_on, calibration_due_on, now_iso(), updated_by, set_id))
 
 
 def delete_items(db: SQLiteDatabase, set_id: str) -> None:

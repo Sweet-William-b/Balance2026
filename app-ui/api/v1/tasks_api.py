@@ -66,6 +66,7 @@ def upload_task(request: Request, handler) -> tuple[int, dict]:
             temp_path=file_info["path"],
             original_name=file_info["filename"],
             size_bytes=int(file_info["size"]),
+            collection_context=fields.get("collection_context"),
         )
     finally:
         Path(file_info["path"]).unlink(missing_ok=True)
