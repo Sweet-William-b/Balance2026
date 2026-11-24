@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'api.dart';
 import 'session.dart';
 import 'upload.dart';
@@ -237,6 +238,15 @@ class _ConfigState extends State<ConfigScreen> {
     super.dispose();
   }
 
+  Future<void> scan() async {
+    final result = await Navigator.of(
+      context,
+    ).push<String>(MaterialPageRoute(builder: (_) => const _PairingScanner()));
+    if (!mounted || result == null) return;
+    address.text = result;
+    await check();
+  }
+
   Future<void> check() async {
     setState(() {
       busy = true;
@@ -290,6 +300,12 @@ class _ConfigState extends State<ConfigScreen> {
           '真机示例：http://192.168.1.100:8770\n安卓模拟器：http://10.0.2.2:8770\n手机与电脑连接同一 Wi-Fi。',
         ),
         gap(),
+        OutlinedButton.icon(
+          onPressed: busy ? null : scan,
+          icon: const Icon(Icons.qr_code_scanner),
+          label: const Text('扫一扫'),
+        ),
+        gap(),
         if (message != null) ...[note(message!, error: failed), gap()],
         OutlinedButton(
           onPressed: busy ? null : check,
@@ -314,6 +330,59 @@ class _ConfigState extends State<ConfigScreen> {
                 },
           child: const Text('保存地址'),
         ),
+      ],
+    ),
+  );
+}
+
+class _PairingScanner extends StatefulWidget {
+  const _PairingScanner();
+  @override
+  State<_PairingScanner> createState() => _PairingScannerState();
+}
+
+class _PairingScannerState extends State<_PairingScanner> {
+  final scanner = MobileScannerController(formats: [BarcodeFormat.qrCode]);
+  bool scanned = false;
+  String hint = '扫描电脑工作台的手机连接二维码';
+
+  @override
+  void dispose() {
+    scanner.dispose();
+    super.dispose();
+  }
+
+  void detect(BarcodeCapture capture) {
+    if (scanned) return;
+    for (final code in capture.barcodes) {
+      final value = Uri.tryParse(code.rawValue ?? '');
+      final server = value?.queryParameters['server'];
+      if (value?.scheme != 'balance2026' ||
+          value?.host != 'connect' ||
+          server == null) {
+        continue;
+      }
+      try {
+        final normalized = normalizeServer(server);
+        scanned = true;
+        Navigator.of(context).pop(normalized);
+        return;
+      } on ApiError {
+        continue;
+      }
+    }
+    setState(() => hint = '请扫描天平系统生成的连接二维码');
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('扫描电脑连接码')),
+    body: Column(
+      children: [
+        Expanded(
+          child: MobileScanner(controller: scanner, onDetect: detect),
+        ),
+        Padding(padding: const EdgeInsets.all(16), child: Text(hint)),
       ],
     ),
   );

@@ -196,6 +196,7 @@ def match_events(events, stable_segments, config, readings=None, stability_confi
                            display_decimal_places=segment.get("display_decimal_places"),
                            display_reading_timestamp=segment.get("display_reading_timestamp"),
                            display_raw_ocr=segment.get("display_raw_ocr"),
+                           display_unit_source=segment.get("display_unit_source"),
                            display_corrected_ocr=segment.get("display_corrected_ocr"),
                            stability_mode=segment.get("stability_mode", "identical_display"),
                            stability_tolerance_g=segment.get("tolerance_g"),

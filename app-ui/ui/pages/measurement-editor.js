@@ -33,7 +33,9 @@
         if (!player.querySelector('p')) player.append(UI.el('p', 'notice is-error', '无法播放该视频，请在记录详情下载原视频查看。'));
       });
     }
-    const { wrap, tbody } = UI.table(['次序 / 标准 g', '候选证据', '示值', '单位', '视频位置（秒）', '测量时间', '原识别证据'].map(label => ({ label })));
+    const headers = ['次序 / 标准 g', '候选证据', '示值', '单位', '视频位置（秒）', '测量时间', '原识别证据'];
+    if (record.status !== 'confirmed') headers.push('原尝试处理');
+    const { wrap, tbody } = UI.table(headers.map(label => ({ label })));
     const inputs = [];
     for (let seq = 1; seq <= 9; seq += 1) {
       const item = measurements.find(m => m.seq === seq) || {};
@@ -90,7 +92,20 @@
       const original = item.original || {};
       tr.append(UI.cell(item.isPrefilled ? '视觉候选预填，砝码组与次数待核对'
         : original.raw_display_value ? `${original.raw_display_value} ${original.raw_display_unit} · ${original.measured_at || '时间缺失'}` : '无原始行，需核对候选录像'));
-      tbody.append(tr); inputs.push({ seq, raw, unit, offset, time, select });
+      let retake = null;
+      if (record.status !== 'confirmed') {
+        const cell = UI.el('td');
+        if (item.videoOffsetSec != null && !item.isPrefilled) {
+          const label = UI.el('label');
+          retake = UI.el('input');
+          retake.type = 'checkbox';
+          retake.setAttribute('aria-label', `第${seq}次重测`);
+          label.append(retake, document.createTextNode(' 用重测替换'));
+          cell.append(label);
+        }
+        tr.append(cell);
+      }
+      tbody.append(tr); inputs.push({ seq, raw, unit, offset, time, select, retake });
     }
     content.append(wrap);
     const result = await UI.modal({
@@ -109,7 +124,8 @@
         if (gaps.length) throw new Error(`${gaps.join('；')}。请选择对应候选或回看原画面，补齐后保存。`);
         const edits = inputs.map(i => ({ seq: i.seq, rawDisplayValue: i.raw.value,
           rawDisplayUnit: i.unit.value, videoOffsetSec: i.offset.value, measuredAt: i.time.value,
-          candidateId: i.select.value === '' ? null : candidates[Number(i.select.value)].candidate_id }));
+          candidateId: i.select.value === '' ? null : candidates[Number(i.select.value)].candidate_id,
+          ...(i.retake?.checked ? { retake: true } : {}) }));
         const confirmed = record.status === 'confirmed';
         await UI.api(`/api/records/${encodeURIComponent(record.id)}/${confirmed ? 'corrections' : 'measurements'}`, {
           method: confirmed ? 'POST' : 'PATCH',

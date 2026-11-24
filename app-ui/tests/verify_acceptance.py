@@ -108,6 +108,37 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaises(ValidationError): review.edit_measurements(self.db, actor=self.op, record_id=rid,
             expected_version=2, edits=[{"seq": 1, "rawDisplayValue": "NaN"}], reason="错误示值")
 
+    def test_video_precision_and_retake_evidence(self):
+        from services import balances
+        balances.update_weight_set(self.db, actor=self.rv, set_id=self.ws["id"],
+                                   calibration_due_on="2026-11-09")
+        result = self.result()
+        result["measurements"][0].update(display_value="200000.1", display_unit="mg",
+            measured_value=200.0001, display_raw_ocr="° 200000.1",
+            display_unit_source="recent_same_roi", stable_start=7, stable_end=10)
+        self.db.execute("UPDATE balance_range SET division_mg=0.01 WHERE balance_id=?", (self.balance["id"],))
+        data = self.create(result)
+        row, record = data["measurements"][0], data["record"]
+        self.assertEqual(record["weightSet"]["calibrationDueOn"], "2026-11-09")
+        self.assertEqual(row["rangeObservation"]["displayDivisionMg"], "0.1")
+        self.assertTrue(row["rangeObservation"]["mismatch"])
+        self.assertEqual(row["videoObservation"]["intervalSeconds"], 3)
+        self.assertTrue(row["videoObservation"]["unstableSymbolObserved"])
+        self.assertEqual(row["videoObservation"]["unitSource"], "recent_same_roi")
+        args = dict(actor=self.op, record_id=record["id"], expected_version=1, reason="实测重新称量")
+        with self.assertRaises(ValidationError):
+            review.edit_measurements(self.db, **args, edits=[{"seq": 1, "retake": True}])
+        fixed = review.edit_measurements(self.db, **args, edits=[{
+            "seq": 1, "retake": True, "rawDisplayValue": "200.00001", "rawDisplayUnit": "g",
+            "videoOffsetSec": 11, "measuredAt": "2026-11-10T10:00:11+08:00",
+        }])
+        row, version = fixed["measurements"][0], fixed["record"]["versions"][-1]
+        self.assertEqual(row["videoOffsetSec"], 11)
+        self.assertFalse(row["rangeObservation"]["mismatch"])
+        self.assertNotIn("videoObservation", row)
+        self.assertEqual(version["retakeSeqs"], [1])
+        self.assertEqual(json.loads(version["before_value"])[0]["video_offset_sec"], 10)
+
     def test_confirmed_revision_and_controlled_correction(self):
         data = self.confirm(self.create()); rid = data["record"]["id"]; old_version = data["record"]["versionNo"]
         proposal = service.request_correction(self.db, actor=self.op, record_id=rid, reason="录像核对更正",

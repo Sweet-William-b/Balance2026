@@ -533,6 +533,23 @@ def create_from_run(
             )
 
         snapshot_id = new_id()
+        range_evidence = []
+        for configured_range in ranges:
+            range_evidence.append({
+                "max_g": configured_range["max_value_g"],
+                "division_mg": configured_range["division_mg"],
+                "nominals_g": [item["nominal_g"] for item in
+                               balance_model.range_used_weights_of(db, configured_range["id"])],
+            })
+        frame_evidence = [
+            {key: item.get(key) for key in (
+                "display_reading_timestamp", "timestamp", "display_raw_ocr",
+                "display_unit_source", "stable_start", "stable_end",
+                "display_duration_seconds", "stability_mode",
+            )}
+            for item in result.get("measurements") or []
+            if item.get("status") == "matched"
+        ]
         evidence.set_context(db, verification_id, {
             "balance": balance, "weightSet": weight_set,
             "operator": {"id": actor["id"], "name": actor.get("display_name") or actor.get("name") or actor.get("login_name")},
@@ -542,6 +559,9 @@ def create_from_run(
                 "warnings": result.get("warnings") or [],
                 "unconfirmed_tail": result.get("unconfirmed_tail"),
             },
+            "measurementObservations": {"range_evidence": range_evidence,
+                                        "frame_evidence": frame_evidence,
+                                        "stability_marker": balance.get("stability_marker")},
         }, result.get("visual_candidates") or [])
         evidence.capture_originals(db, verification_id)
         vmodel.insert_snapshot(
@@ -1443,6 +1463,7 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
     if recognition.get("recognition_mode") == "visual_candidates" or (not recognition.get("recognition_mode") and not measurements):
         measurements.extend(_visual_prefill(record, candidates, snapshot_weights, measurements))
         measurements.sort(key=lambda item: item["seq"])
+    measurement_review.add_video_observations(measurements, frozen.get("measurementObservations") or {}, candidates)
     versions = vmodel.versions_of(db, record_id)
     identity_review = None
     if record.get("operator_identity_status") == "unverified":
@@ -1450,6 +1471,11 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
     for version in versions:
         version["changeLabel"] = CHANGE_LABELS.get(version["change_type"],
                                                    version["change_type"])
+        if version["change_type"] == "edit" and (version.get("after_value") or "").startswith("{"):
+            detail = json.loads(version["after_value"])
+            if detail.get("retake_seqs"):
+                version["changeLabel"] = "重测留痕"
+                version["retakeSeqs"] = detail["retake_seqs"]
     video = vmodel.video_of(db, record_id)
     task = task_model.by_record(db, record_id)
     extra = vmodel.extra_of(db, record_id)
@@ -1521,7 +1547,8 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
             "model": record["balance_model"],
             "rangeType": record["balance_range_type"],
         },
-        "weightSet": {"id": record["weight_set_id"], "setNo": record["weight_set_no"]},
+        "weightSet": {"id": record["weight_set_id"], "setNo": record["weight_set_no"],
+                      "calibrationDueOn": (frozen.get("weightSet") or {}).get("calibration_due_on")},
         "operator": {"id": record["operator_id"], "name": record["operator_name"],
                      "loginName": record["operator_login"]},
         "reviewer": {"id": record["reviewer_id"], "name": record["reviewer_name"],

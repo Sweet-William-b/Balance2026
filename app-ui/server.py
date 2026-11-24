@@ -23,6 +23,9 @@ P1   认证与权限（当前）：登录、会话、三类角色、人员管理
 from __future__ import annotations
 
 import argparse
+from html import escape
+import ipaddress
+import socket
 import json
 import os
 import posixpath
@@ -34,7 +37,7 @@ import webbrowser
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 import job
 from api import routes as api_routes
@@ -56,6 +59,14 @@ RUNS_DIR = job.RUNS_DIR
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
+
+def _pairing_address(value: str) -> bool:
+    try:
+        addr = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return not (addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast)
+
 
 CURRENT_PHASE = "P1 · 认证与权限"
 
@@ -422,8 +433,44 @@ class Handler(SimpleHTTPRequestHandler):
     # ------------------------------------------------------------------ #
     # 路由入口
     # ------------------------------------------------------------------ #
+    def phone_pairing_page(self) -> None:
+        host, port = self.server.server_address[:2]
+        if host in LOCAL_ADDRESSES:
+            return self.send_html("<h1>手机连接</h1><p>请使用 Start-LAN.cmd 启动电脑服务。</p>")
+        addresses = {self.connection.getsockname()[0]}
+        if host == "0.0.0.0":
+            try:
+                addresses.update(socket.gethostbyname_ex(socket.gethostname())[2])
+            except OSError:
+                pass
+        addresses = sorted(addr for addr in addresses if _pairing_address(addr))
+        try:
+            import segno
+        except ImportError:
+            return self.send_html("<h1>手机连接</h1><p>当前环境缺少二维码组件，请在手机手动填写局域网地址。</p>")
+
+        cards = []
+        for addr in addresses:
+            origin = f"http://{addr}:{port}"
+            value = "balance2026://connect?" + urlencode({"server": origin})
+            png = segno.make_qr(value).png_data_uri(scale=6)
+            cards.append(f'<figure><img src="{escape(png)}" alt="手机连接二维码">'
+                         f'<figcaption>{escape(origin)}</figcaption></figure>')
+        content = "".join(cards) or "<p>没有发现可用的局域网 IPv4 地址，请检查电脑网络。</p>"
+        self.send_html(
+            '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>手机连接</title><style>body{font:16px system-ui;margin:32px}'
+            'main{display:flex;flex-wrap:wrap}figure{text-align:center;margin:16px}</style>'
+            '<h1>手机连接</h1><p>在安卓 App 的“连接电脑”中点“扫一扫”。'
+            '如果电脑有多个地址，请选与手机同一网络的地址。</p>'
+            f'<main>{content}</main><p><a href="/">返回电脑工作台</a></p></html>'
+        )
+
     def do_GET(self) -> None:  # noqa: N802  (标准库要求的命名)
         path = urlparse(self.path).path
+        if path == "/phone-connect":
+            return self.phone_pairing_page()
         if path.startswith("/print/records/"):
             return self.handle_print_record()
         if path.startswith(("/api/records/", "/api/video-previews/", "/api/tasks/")) and path.endswith("/video"):

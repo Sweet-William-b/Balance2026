@@ -20,7 +20,7 @@ def main() -> int:
     # Match the production pipeline: Paddle/oneDNN and CTranslate2/OpenMP
     # intentionally run in different processes because their native DLLs conflict.
     modules = ('faster_whisper', 'ctranslate2') if args.asr_only else (
-        'sqlite3', 'ssl', 'tkinter', 'cv2', 'numpy', 'paddle', 'paddleocr', 'pypdfium2')
+        'sqlite3', 'ssl', 'tkinter', 'cv2', 'numpy', 'paddle', 'paddleocr', 'pypdfium2', 'segno')
     for name in modules:
         try:
             module = importlib.import_module(name)

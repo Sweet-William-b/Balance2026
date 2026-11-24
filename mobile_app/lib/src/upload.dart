@@ -81,7 +81,9 @@ class _UploadState extends State<UploadScreen> {
       if (lost.files?.isNotEmpty == true) {
         await accept(lost.files!.first);
       }
-      if (!initialPickerHandled && widget.initialSource != null && mounted) {
+      if (!initialPickerHandled &&
+          widget.initialSource == ImageSource.gallery &&
+          mounted) {
         initialPickerHandled = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && !picking && !busy) pick(widget.initialSource!);
@@ -103,6 +105,34 @@ class _UploadState extends State<UploadScreen> {
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  List<num> suggestedNominals(Json selected, String? setId) {
+    final used = (selected['used_nominals_g'] as List? ?? []).whereType<num>();
+    final ranges = asItems({'items': selected['ranges'] as List? ?? []});
+    final byRange = {
+      for (final range in ranges)
+        if (range['weight_set_id'] == null || range['weight_set_id'] == setId)
+          ...(range['nominals_g'] as List? ?? []).whereType<num>(),
+    };
+    final amounts = byRange.length == 3 ? byRange : used.toSet();
+    if (amounts.length != 3) return [];
+    return amounts.toList()..sort((a, b) => b.compareTo(a));
+  }
+
+  String? weightHint() {
+    final selected = balances.where((b) => b['id'] == balance).firstOrNull;
+    final kit = weights.where((w) => w['id'] == weight).firstOrNull;
+    if (selected == null || kit == null) return null;
+    final nominal = suggestedNominals(selected, weight);
+    final expired = kit['calibration_expired'] == true ? ' · 校准已过期' : '';
+    if (nominal.isEmpty) return '请按台账核对本次砝码规格$expired';
+    final amounts = nominal.map((value) => '$value g').join('、');
+    final available = kit['nominals_g'] as List?;
+    if (available != null && !nominal.every(available.contains)) {
+      return '套装缺少规定规格，请重新选择。应使用 $amounts';
+    }
+    return '取用 $amounts$expired';
   }
 
   Future<int?> videoDuration(String file) async => await const MethodChannel(
@@ -303,6 +333,13 @@ class _UploadState extends State<UploadScreen> {
     if (policy == null) return '请先加载电脑上传规则';
     if (path == null) return '请拍摄或选择完整视频';
     if (balance == null || weight == null) return '请选择天平和砝码组';
+    final selectedBalance = balances.firstWhere((b) => b['id'] == balance);
+    final selectedKit = weights.firstWhere((w) => w['id'] == weight);
+    final available = selectedKit['nominals_g'] as List?;
+    if (available != null &&
+        !suggestedNominals(selectedBalance, weight).every(available.contains)) {
+      return '所选套装缺少规定的砝码规格，请重新选择';
+    }
     if (department.text.trim().isEmpty) return '请填写使用部门';
     if (start == null || !confirmed) return '请填写并确认视频开始时间';
     if (start!.isAfter(DateTime.now())) return '视频开始时间不能晚于当前时间';
@@ -403,7 +440,7 @@ class _UploadState extends State<UploadScreen> {
       title: const Text('拍摄说明'),
       content: SingleChildScrollView(
         child: Text(
-          '先拍清人员编号和天平编号，再连续录下三组各三次测量，保持显示屏清晰。\n\n核对实际拍摄开始时间，精确到秒。视频自带时间仅供参考。${policy == null ? '' : '\n\n支持格式：${(policy!['allowed_extensions'] as List? ?? []).join('、')}\n文件大小：${policy!['max_file_size_bytes'] == null ? '未限制' : '${((policy!['max_file_size_bytes'] as num) / 1024 / 1024).toStringAsFixed(0)} MB 以内'}'}',
+          '先固定手机，让秤盘和显示屏同时入镜。拍清人员编号卡和天平编号卡，从清零起连续录下三组各三次测量。\n\n核对实际拍摄开始时间，精确到秒。视频自带时间仅供参考。${policy == null ? '' : '\n\n支持格式：${(policy!['allowed_extensions'] as List? ?? []).join('、')}\n文件大小：${policy!['max_file_size_bytes'] == null ? '未限制' : '${((policy!['max_file_size_bytes'] as num) / 1024 / 1024).toStringAsFixed(0)} MB 以内'}'}',
         ),
       ),
       actions: [
@@ -510,6 +547,80 @@ class _UploadState extends State<UploadScreen> {
               },
               child: const Text('重新加载上传规则'),
             ),
+          DropdownButtonFormField<String>(
+            key: ValueKey('balance$balance${balances.length}'),
+            initialValue: balances.any((b) => b['id'].toString() == balance)
+                ? balance
+                : null,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: '天平',
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 14,
+              ),
+              helperText: balances.isEmpty && balance != null
+                  ? '已保存编号：$balance；连接电脑后核对'
+                  : null,
+            ),
+            items: [
+              for (final b in balances)
+                DropdownMenuItem(
+                  value: b['id'].toString(),
+                  child: Text(display(b['name'])),
+                ),
+            ],
+            onChanged: busy
+                ? null
+                : (v) {
+                    setState(() {
+                      balance = v;
+                      final selected = balances.firstWhere((b) => b['id'] == v);
+                      final defaultSet = selected['default_weight_set_id'];
+                      weight = weights.any((w) => w['id'] == defaultSet)
+                          ? defaultSet as String
+                          : null;
+                      department.text =
+                          selected['department']?.toString() ?? department.text;
+                    });
+                    save();
+                  },
+          ),
+          gap(12),
+          DropdownButtonFormField<String>(
+            key: ValueKey('weight$weight${weights.length}'),
+            initialValue: weights.any((w) => w['id'].toString() == weight)
+                ? weight
+                : null,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: '砝码套装',
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 14,
+              ),
+              helperText: weights.isEmpty && weight != null
+                  ? '已保存编号：$weight；连接电脑后核对'
+                  : weightHint(),
+              helperMaxLines: 2,
+            ),
+            items: [
+              for (final w in weights)
+                DropdownMenuItem(
+                  value: w['id'].toString(),
+                  child: Text(display(w['name'])),
+                ),
+            ],
+            onChanged: busy
+                ? null
+                : (v) {
+                    setState(() => weight = v);
+                    save();
+                  },
+          ),
+          gap(12),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(12),
@@ -580,75 +691,6 @@ class _UploadState extends State<UploadScreen> {
                 ],
               ),
             ),
-          ),
-          gap(12),
-          DropdownButtonFormField<String>(
-            key: ValueKey('balance$balance${balances.length}'),
-            initialValue: balances.any((b) => b['id'].toString() == balance)
-                ? balance
-                : null,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: '天平',
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 14,
-              ),
-              helperText: balances.isEmpty && balance != null
-                  ? '已保存编号：$balance；连接电脑后核对'
-                  : null,
-            ),
-            items: [
-              for (final b in balances)
-                DropdownMenuItem(
-                  value: b['id'].toString(),
-                  child: Text(display(b['name'])),
-                ),
-            ],
-            onChanged: busy
-                ? null
-                : (v) {
-                    setState(() {
-                      balance = v;
-                      final selected = balances.firstWhere((b) => b['id'] == v);
-                      department.text =
-                          selected['department']?.toString() ?? department.text;
-                    });
-                    save();
-                  },
-          ),
-          gap(12),
-          DropdownButtonFormField<String>(
-            key: ValueKey('weight$weight${weights.length}'),
-            initialValue: weights.any((w) => w['id'].toString() == weight)
-                ? weight
-                : null,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: '砝码套装',
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 14,
-              ),
-              helperText: weights.isEmpty && weight != null
-                  ? '已保存编号：$weight；连接电脑后核对'
-                  : null,
-            ),
-            items: [
-              for (final w in weights)
-                DropdownMenuItem(
-                  value: w['id'].toString(),
-                  child: Text(display(w['name'])),
-                ),
-            ],
-            onChanged: busy
-                ? null
-                : (v) {
-                    setState(() => weight = v);
-                    save();
-                  },
           ),
           gap(12),
           TextField(

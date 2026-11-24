@@ -27,6 +27,58 @@ def needs_review(row):
     return bool(anomalies(row)) and not bool(row.get("reviewed_at"))
 
 
+def add_video_observations(measurements, recognition, candidates):
+    """Explain observable screen evidence and compare with frozen range settings."""
+    frames = {}
+    for frame in recognition.get("frame_evidence") or []:
+        at = frame.get("display_reading_timestamp")
+        if at is None:
+            at = frame.get("timestamp")
+        if at is not None:
+            frames[float(at)] = frame
+    for candidate in candidates:
+        at = candidate.get("display_reading_timestamp")
+        if at is not None:
+            frames.setdefault(float(at), candidate)
+    ranges = recognition.get("range_evidence") or []
+    for item in measurements:
+        frame = frames.get(item.get("videoOffsetSec"))
+        if frame:
+            start = frame.get("stable_start", frame.get("start"))
+            end = frame.get("stable_end", frame.get("end"))
+            item["videoObservation"] = {
+                "configuredMarker": recognition.get("stability_marker"),
+                "intervalSeconds": round(end - start, 2) if start is not None and end is not None else None,
+                "displaySeconds": frame.get("display_duration_seconds"),
+                "unitSource": frame.get("display_unit_source") or frame.get("unit_source"),
+                "unstableSymbolObserved": "°" in (frame.get("display_raw_ocr") or ""),
+            }
+
+        nominal = item["nominalG"]
+        explicit = [r for r in ranges if nominal in r["nominals_g"] and nominal <= r["max_g"]]
+        possible = explicit or [r for r in ranges if nominal <= r["max_g"] and not r["nominals_g"]]
+        # A single range is unambiguous. For a dual range without a specific
+        # binding, show the smallest compatible range as an advisory estimate.
+        if not possible or len(explicit) > 1:
+            continue
+        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", item.get("rawDisplayValue") or ""):
+            continue
+        unit = item.get("rawDisplayUnit")
+        if unit not in ("g", "mg"):
+            continue
+        expected = min(possible, key=lambda r: r["max_g"])
+        places = len(item["rawDisplayValue"].partition(".")[2])
+        actual_mg = Decimal(1000 if unit == "g" else 1).scaleb(-places)
+        expected_mg = Decimal(str(expected["division_mg"]))
+        item["rangeObservation"] = {
+            "expectedMaxG": expected["max_g"],
+            "expectedDivisionMg": str(expected_mg),
+            "displayDivisionMg": format(actual_mg, "f"),
+            "basis": "configured" if explicit or len(ranges) == 1 else "smallest_compatible",
+            "mismatch": actual_mg != expected_mg,
+        }
+
+
 def require_conditions(extra, measurements=(), *, complete=True):
     extra = extra or {}
     keys = ("cleanliness", "level_status", "inner_calib_result", "outer_calib_result")
@@ -196,16 +248,29 @@ def edit_measurements(db, *, actor, record_id, edits, reason, expected_version, 
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
         cleaned = clean_edits(db, record, edits, actor, reason)
+        retake_seqs = {int(edit["seq"]) for edit in edits if edit.get("retake") is True}
+        old_offsets = {row["video_offset_sec"] for row in vm.measurements_of(db, record_id)}
+        for seq, old, fields in cleaned:
+            if seq in retake_seqs and (old is None or fields["video_offset_sec"] in old_offsets):
+                raise ValidationError(f"第 {seq} 次重测须选择录像中的新位置，并保留原测量")
+        if retake_seqs:
+            offsets = {row["seq"]: row["video_offset_sec"] for row in vm.measurements_of(db, record_id)}
+            offsets.update({seq: fields["video_offset_sec"] for seq, _, fields in cleaned})
+            if any(list(offsets.values()).count(offsets[seq]) != 1 for seq in retake_seqs):
+                raise ValidationError("重测的位置须与其他测量不同")
         if not evidence.claim_version(db, record_id, expected_version, record["status"]):
             raise ConflictError("记录已更新，请刷新")
         before = vm.measurements_of(db, record_id)
         apply_edits(db, record, cleaned)
+        after = vm.measurements_of(db, record_id)
+        after_value = ({"retake_seqs": sorted(retake_seqs), "measurements": after}
+                       if retake_seqs else after)
         if record["status"] == "pending_review":
             evidence.recall_for_edit(db, record_id)
         vm.insert_version(db, version_id=new_id(), verification_id=record_id, version_no=expected_version + 1,
                           change_type="edit", changed_at=now_iso(), changed_by=actor["id"], reason=reason,
                           before_value=json.dumps(before, ensure_ascii=False, default=str),
-                          after_value=json.dumps(vm.measurements_of(db, record_id), ensure_ascii=False, default=str))
+                          after_value=json.dumps(after_value, ensure_ascii=False, default=str))
         audit.record(db, action="correct", actor=actor, target_type="verification", target_id=record_id,
                      before=before, after=edits, detail=reason, client_ip=client_ip)
     return get_record(db, record_id, actor=actor)

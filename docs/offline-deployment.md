@@ -13,7 +13,7 @@
 
 目标电脑不需要安装 Git、Python、pip、Flutter 或 Android Studio；启动过程不安装依赖、不下载模型，也不修改系统 PATH。
 
-手机联调时，电脑双击 `Start-LAN.cmd`，手机与电脑连接同一局域网。安卓手机安装 `android/Balance2026-Android-test.apk`，将电脑服务配置为 `http://电脑局域网IP:8770`。该 APK 沿用当前内部测试签名；正式分发需团队签名。iOS 尚未实现。若 Windows 询问网络访问权限，按所在受控局域网的实际需要由使用者配置。
+手机联调时，电脑双击 `Start-LAN.cmd`，手机与电脑连接同一局域网。安卓手机安装 `android/Balance2026-Android-test.apk`，在网页打开“手机连接”，用 App 的“扫一扫”读取连接地址，测试后保存。也可手动填 `http://电脑局域网IP:8770`。该 APK 沿用当前内部测试签名；正式分发需团队签名。iOS 尚未实现。若 Windows 询问网络访问权限，按所在受控局域网的实际需要由使用者配置。
 
 端口被占用会明确报错，可以执行 `Start-Web.cmd --port 8780`；对应手机地址也使用该端口。正常启动检查全部清单文件大小，并校验关键模型的 SHA-256。使用 `Start-Web.cmd --check` 只检查环境，`Start-Web.cmd --check --verify` 逐文件校验 SHA-256。
 

@@ -41,6 +41,7 @@ def create_balance(request: Request) -> tuple[int, dict]:
         serial_no=request.need_str("serialNo", label="天平编号"),
         device_serial=request.get("deviceSerial"),
         internal_calibration_method=request.get("internalCalibrationMethod"),
+        stability_marker=request.get("stabilityMarker"),
         default_weight_set_id=request.get("defaultWeightSetId"),
         template_id=request.get("templateId"),
         used_nominals=request.get("usedNominals"),
@@ -62,6 +63,7 @@ def update_balance(request: Request) -> tuple[int, dict]:
         balance_id=request.path_param("id"),
         device_serial=request.get("deviceSerial"),
         internal_calibration_method=request.get("internalCalibrationMethod"),
+        stability_marker=request.get("stabilityMarker"),
         default_weight_set_id=request.get("defaultWeightSetId"),
         template_id=request.get("templateId"),
         used_nominals=request.get("usedNominals"),
@@ -99,6 +101,7 @@ def create_weight_set(request: Request) -> tuple[int, dict]:
         set_no=request.need_str("setNo", label="砝码套装编号"),
         nominals=request.get("nominals"),
         note=request.get("note"),
+        calibration_due_on=request.get("calibrationDueOn"),
         client_ip=request.client_ip,
     )
     return 201, {"ok": True, "weightSet": weight_set}
@@ -111,6 +114,7 @@ def update_weight_set(request: Request) -> tuple[int, dict]:
         set_id=request.path_param("id"),
         nominals=request.get("nominals"),
         note=request.get("note"),
+        calibration_due_on=request.get("calibrationDueOn"),
         client_ip=request.client_ip,
     )
     return 200, {"ok": True, "weightSet": weight_set}

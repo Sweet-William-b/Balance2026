@@ -394,6 +394,10 @@
     }
     support.append(extraCard);
 
+    const due = record.weightSet?.calibrationDueOn;
+    if (due && record.verifiedOn > due) {
+      extraCard.append(UI.el('p', 'notice is-warn', `本次使用的砝码套装校准有效期至 ${due}，请核对处置。`));
+    }
     /* ── 视频证据 ─────────────────────────────────────────────── */
     const evidenceCard = UI.card('视频证据');
     const evidence = Review.evidenceBar(record, measurements);
