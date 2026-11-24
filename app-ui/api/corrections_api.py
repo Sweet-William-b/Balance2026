@@ -29,13 +29,20 @@ def request_correction(request: Request) -> tuple[int, dict]:
 def list_corrections(request: Request) -> tuple[int, dict]:
     limit = max(1, min(request.q_int("limit", 50) or 50, 100))
     offset = max(0, request.q_int("offset", 0) or 0)
+    status = (request.q("status") or "pending").strip()
     payload = verification_service.list_corrections(
         request.db,
         actor=request.actor,
-        status=(request.q("status") or "pending").strip() or None,
+        status=None if status == "all" else status,
         limit=limit,
         offset=offset,
     )
+    return 200, {"ok": True, **payload}
+
+
+def detail(request: Request) -> tuple[int, dict]:
+    payload = verification_service.correction_detail(
+        request.db, actor=request.actor, correction_id=request.path_param("id"))
     return 200, {"ok": True, **payload}
 
 

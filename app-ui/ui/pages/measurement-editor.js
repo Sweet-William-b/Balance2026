@@ -14,12 +14,15 @@
     const weights = ((record.snapshot || {}).weights || []).slice().sort((a, b) => b.nominal_g - a.nominal_g);
     const content = UI.el('div');
     content.append(UI.el('p', 'notice', record.status === 'confirmed'
-      ? '修改将作为受控更正申请，审批通过后生效。原始识别证据与正式旧版本保留。'
-      : '请结合视频逐次核对。填写的视频秒数与拍摄起点决定测量时间；待复核记录修改后须重新提交。'));
+      ? '修改将作为受控更正申请，审批通过后生效。'
+      : '请逐次核对示值和单位。待复核记录修改后须重新提交。'));
     const missing = Array.from({ length: 9 }, (_, i) => i + 1)
       .filter(seq => !measurements.some(item => item.seq === seq && item.rawDisplayValue));
     if (missing.length) content.append(UI.el('p', 'notice is-warn',
-      `缺少第 ${missing.join('、')} 次示值。请选择对应候选，或回看录像后补录示值、单位和视频位置。`));
+      `缺少第 ${missing.join('、')} 次示值。可选择候选，或填写示值和单位并补录取值位置。`));
+    const timing = UI.el('details', 'change-details measurement-timing');
+    timing.append(UI.el('summary', null, '补录取值位置或回看原画面'));
+    const timingInputs = UI.el('div', 'measurement-timing-inputs');
     const video = record.video?.url ? UI.el('video') : null;
     if (video) {
       const player = UI.el('div', 'video-player');
@@ -28,14 +31,12 @@
       video.preload = 'none';
       video.playsInline = true;
       player.append(video);
-      content.append(player);
+      timing.append(player);
       video.addEventListener('error', () => {
         if (!player.querySelector('p')) player.append(UI.el('p', 'notice is-error', '无法播放该视频，请在记录详情下载原视频查看。'));
       });
     }
-    const headers = ['次序 / 标准 g', '候选证据', '示值', '单位', '视频位置（秒）', '测量时间', '原识别证据'];
-    if (record.status !== 'confirmed') headers.push('原尝试处理');
-    const { wrap, tbody } = UI.table(headers.map(label => ({ label })));
+    const { wrap, tbody } = UI.table(['次序 / 标准 g', '候选证据', '示值', '单位'].map(label => ({ label })));
     const inputs = [];
     for (let seq = 1; seq <= 9; seq += 1) {
       const item = measurements.find(m => m.seq === seq) || {};
@@ -64,7 +65,7 @@
       unit.setAttribute('aria-label', `第${seq}次单位`);
       ['', 'g', 'mg'].forEach(u => { const o = UI.el('option', null, u || '请选择'); o.value = u; unit.append(o); });
       unit.value = ['g', 'mg'].includes(item.rawDisplayUnit) ? item.rawDisplayUnit : '';
-      const offset = UI.el('input'); offset.type = 'number'; offset.step = 'any'; offset.min = '0'; offset.value = item.videoOffsetSec ?? ''; offset.style.width = '90px'; offset.setAttribute('aria-label', `第${seq}次视频秒数`);
+      const offset = UI.el('input'); offset.type = 'number'; offset.step = 'any'; offset.min = '0'; offset.max = '86400'; offset.value = item.videoOffsetSec ?? ''; offset.style.width = '90px'; offset.setAttribute('aria-label', `第${seq}次视频秒数`);
       const time = UI.el('input'); time.value = item.measuredAt || ''; time.placeholder = 'YYYY-MM-DDTHH:mm:ss+08:00'; time.style.width = '220px'; time.setAttribute('aria-label', `第${seq}次时间`);
       function updateTime() {
         if (record.videoStartedAt && offset.value !== '') {
@@ -81,47 +82,46 @@
         offset.value = c.display_reading_timestamp ?? c.start ?? '';
         updateTime();
       });
-      [select, raw, unit, offset, time].forEach(input => { const td = UI.el('td'); td.append(input); tr.append(td); });
-      if (video) tr.cells[4].append(UI.button('查看原画面', { small: true, onClick: () => {
+      [select, raw, unit].forEach(input => { const td = UI.el('td'); td.append(input); tr.append(td); });
+      const timingRow = UI.el('div');
+      const position = UI.el('label');
+      position.append(UI.el('span', null, `第 ${seq} 次取值（秒）`), offset);
+      timingRow.append(position);
+      if (!record.videoStartedAt) {
+        const measured = UI.el('label');
+        measured.append(UI.el('span', null, '测量时间'), time);
+        timingRow.append(measured);
+      }
+      if (video) timingRow.append(UI.button('查看原画面', { small: true, onClick: () => {
         if (offset.value === '' || !offset.validity.valid) return UI.toast('请先选择候选或输入有效的视频秒数', 'warn');
         video.parentElement.hidden = false;
         if (!video.getAttribute('src')) video.src = record.video.url;
         video.currentTime = Number(offset.value);
         video.parentElement.scrollIntoView({ block: 'nearest' });
       } }));
-      const original = item.original || {};
-      tr.append(UI.cell(item.isPrefilled ? '视觉候选预填，砝码组与次数待核对'
-        : original.raw_display_value ? `${original.raw_display_value} ${original.raw_display_unit} · ${original.measured_at || '时间缺失'}` : '无原始行，需核对候选录像'));
-      let retake = null;
-      if (record.status !== 'confirmed') {
-        const cell = UI.el('td');
-        if (item.videoOffsetSec != null && !item.isPrefilled) {
-          const label = UI.el('label');
-          retake = UI.el('input');
-          retake.type = 'checkbox';
-          retake.setAttribute('aria-label', `第${seq}次重测`);
-          label.append(retake, document.createTextNode(' 用重测替换'));
-          cell.append(label);
-        }
-        tr.append(cell);
-      }
-      tbody.append(tr); inputs.push({ seq, raw, unit, offset, time, select, retake });
+      timingInputs.append(timingRow);
+      tbody.append(tr); inputs.push({ seq, raw, unit, offset, time, select });
     }
-    content.append(wrap);
+    timing.append(timingInputs);
+    content.append(wrap, timing);
     const result = await UI.modal({
       title: record.status === 'confirmed' ? '申请测量受控更正' : '核对与修正九次测量',
-      width: 'min(1250px, 98vw)', content,
+      width: 'min(780px, 100%)', content,
       fields: [{ name: 'reason', label: '核对依据 / 修正原因', type: 'textarea', required: true }],
       submitText: record.status === 'confirmed' ? '提交更正申请' : '核对并保存',
       onSubmit: async values => {
         const missingValues = inputs.filter(i => !i.raw.value.trim()).map(i => i.seq);
         const missingUnits = inputs.filter(i => i.raw.value.trim() && !i.unit.value).map(i => i.seq);
         const missingOffsets = inputs.filter(i => i.raw.value.trim() && i.offset.value === '').map(i => i.seq);
+        const missingTimes = record.videoStartedAt ? []
+          : inputs.filter(i => i.raw.value.trim() && !i.time.value.trim()).map(i => i.seq);
         const gaps = [];
         if (missingValues.length) gaps.push(`第 ${missingValues.join('、')} 次缺示值`);
         if (missingUnits.length) gaps.push(`第 ${missingUnits.join('、')} 次缺单位`);
         if (missingOffsets.length) gaps.push(`第 ${missingOffsets.join('、')} 次缺视频位置`);
-        if (gaps.length) throw new Error(`${gaps.join('；')}。请选择对应候选或回看原画面，补齐后保存。`);
+        if (missingTimes.length) gaps.push(`第 ${missingTimes.join('、')} 次缺测量时间`);
+        if (missingOffsets.length || missingTimes.length) timing.open = true;
+        if (gaps.length) throw new Error(`${gaps.join('，')}。请选择对应候选或补齐后保存。`);
         const edits = inputs.map(i => ({ seq: i.seq, rawDisplayValue: i.raw.value,
           rawDisplayUnit: i.unit.value, videoOffsetSec: i.offset.value, measuredAt: i.time.value,
           candidateId: i.select.value === '' ? null : candidates[Number(i.select.value)].candidate_id,

@@ -174,7 +174,7 @@
   }
 
   /** 测量与判定表（按砝码分组）；传 videoEl 时每行出现「定位」按钮。 */
-  function measurementTable(groups, videoEl) {
+  function measurementTable(groups, videoEl, { showVideoOffset = false, manualChanges } = {}) {
     const { wrap, tbody } = UI.table([
       { label: '次序', cls: 'num' },
       { label: '测量时间' },
@@ -182,7 +182,7 @@
       { label: '判定值 g', cls: 'num' },
       { label: '允许范围 g', cls: 'num' },
       { label: '判定' },
-      { label: '视频' },
+      { label: showVideoOffset ? '视频位置' : '视频' },
     ]);
 
     (groups || []).forEach((group) => {
@@ -197,42 +197,42 @@
 
       group.items.forEach((item) => {
         const tr = UI.el('tr');
+        const manual = manualChanges?.get(item.seq);
+        const currentManual = manual && sameReading(manual.after, item) ? manual : null;
+        const changeLabel = item.correctionChanged ? '更正' : currentManual?.label;
+        const original = item.correctionChanged ? item.correctionBefore : currentManual?.before;
+        if (changeLabel) tr.classList.add('correction-changed-row');
         tr.append(UI.cell(String(item.seq).padStart(2, '0'), 'num'));
         tr.append(UI.cell(item.measuredAt
           ? UI.fmtClock(item.measuredAt)
           : `视频 ${fmtOffset(item.videoOffsetSec)}`));
-        tr.append(UI.cell(`${item.rawDisplayValue} ${item.rawDisplayUnit}`,
-          'num strong'));
+        const reading = UI.cell([item.rawDisplayValue, item.rawDisplayUnit]
+          .filter(value => value != null && value !== '').join(' ') || '—', 'num strong');
+        if (original && !sameReading(item, original)) {
+          reading.append(UI.el('span', 'correction-before', `原示值 ${[original.rawDisplayValue, original.rawDisplayUnit]
+            .filter(value => value != null && value !== '').join(' ')}`));
+        }
+        tr.append(reading);
         tr.append(UI.cell(item.normalizedGText ?? item.normalizedG, 'num'));
         tr.append(UI.cell(
           `${UI.fmtNumber(item.lowerLimitG, 4)}–${UI.fmtNumber(item.upperLimitG, 4)}`,
           'num subtle'));
         const judge = UI.el('td');
-        judge.append(judgeBadge(item.judgement, item.judgementLabel));
-        const range = item.rangeObservation;
-        if (range?.mismatch) {
-          const basis = range.basis === 'configured' ? '台账' : '最小可用量程估算';
-          judge.append(UI.el('div', 'card-note',
-            `量程待核对（${basis}） · ${range.expectedMaxG} g 预期 ${range.expectedDivisionMg} mg，画面推算 ${range.displayDivisionMg} mg`));
+        if (changeLabel) {
+          const marker = UI.badge(changeLabel, 'red');
+          marker.title = `更正后判定：${item.judgementLabel || (item.judgement === 'pass' ? '合格' : '待判定')}`;
+          judge.append(marker);
+          if (item.judgement === 'fail') judge.append(UI.badge('不合格', 'red'));
+        } else {
+          judge.append(judgeBadge(item.judgement, item.judgementLabel));
         }
-        const frame = item.videoObservation;
-        if (frame) {
-          const details = [];
-          if (frame.intervalSeconds != null) details.push(`稳定区间 ${frame.intervalSeconds} 秒`);
-          if (frame.displaySeconds != null) details.push(`同一示值 ${Number(frame.displaySeconds).toFixed(1)} 秒`);
-          if (frame.unitSource === 'recent_same_roi') details.push('本帧单位待核对');
-          else if (frame.unitSource && frame.unitSource !== 'unknown') details.push('识别到单位');
-          if (frame.unstableSymbolObserved) details.push('OCR 观察到 °，请核对设备稳定标志');
-          else if (frame.configuredMarker === 'degree_disappears') details.push('请回看 ° 是否消失');
-          if (frame.configuredMarker === 'unit_visible' && (!frame.unitSource || frame.unitSource === 'unknown')) {
-            details.push('请回看本帧是否已显示单位');
-          }
-          if (details.length) judge.append(UI.el('div', 'card-note', details.join(' · ')));
+        if (currentManual?.reason) {
+          judge.append(UI.el('p', 'measurement-change-reason', `修改原因：${currentManual.reason}`));
         }
-        if (item.needsReview) {
+        if (!changeLabel && item.needsReview) {
           judge.append(UI.badge(item.anomalies && item.anomalies.includes('low_confidence')
             ? '低置信待核对' : '待核对', 'amber'));
-        } else if (item.reviewedAt) {
+        } else if (!changeLabel && item.reviewedAt) {
           const reviewed = UI.el('span', 'review-mark', '已人工核对');
           reviewed.title = `核对时间：${UI.fmtDateTime(item.reviewedAt)}${item.reviewNote ? ' · ' + item.reviewNote : ''}`;
           judge.append(reviewed);
@@ -252,7 +252,7 @@
             },
           }));
         } else {
-          seek.textContent = '—';
+          seek.textContent = showVideoOffset ? fmtOffset(item.videoOffsetSec) : '—';
         }
         tr.append(seek);
         tbody.append(tr);
@@ -262,37 +262,339 @@
     return wrap;
   }
 
+  const VERSION_FIELDS = {
+    status: ['记录状态', { draft: '草稿', pending_review: '待复核', confirmed: '已确认', rejected: '已退回' }],
+    record_no: ['记录编号'],
+    overall: ['校验结论', { pass: '合格', fail: '不合格', undetermined: '待判定', None: '待判定' }],
+    remark: ['备注'],
+    cleanliness: ['清洁', { ok: '正常', abnormal: '异常' }],
+    levelStatus: ['水平调节', { ok: '正常', abnormal: '异常' }, 'level_status'],
+    innerCalibResult: ['内部校正', { pass: '合格', fail: '不合格', na: '不适用' }, 'inner_calib_result'],
+    outerCalibResult: ['外部校验', { pass: '合格', fail: '不合格', na: '不适用' }, 'outer_calib_result'],
+    abnormalNote: ['异常说明', null, 'abnormal_note'],
+  };
+  const VERSION_NOTES = {
+    edit: '修改说明',
+    confirm: '复核意见',
+    reject: '退回原因',
+    correct: '更正说明',
+  };
+  const MEASUREMENT_VERSION_FIELDS = {
+    reading: '屏显示值',
+    normalized: '换算示值',
+    precision: '小数位数',
+    offset: '视频取值位置',
+    time: '测量时间',
+    judgement: '单次判定',
+    reviewed: '核对状态',
+    reviewedAt: '核对时间',
+  };
+
+  function readVersionValue(value) {
+    if (!value) return {};
+    if (value.startsWith('remark=')) return { remark: value.slice(7) };
+    if (value.startsWith('status=')) {
+      const fields = new URLSearchParams(value.replaceAll(';', '&'));
+      return Object.fromEntries(fields);
+    }
+    try {
+      const decoded = JSON.parse(value);
+      return decoded && typeof decoded === 'object' ? decoded : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function sameReading(before, after) {
+    return before.rawDisplayValue === after.rawDisplayValue
+      && before.rawDisplayUnit === after.rawDisplayUnit;
+  }
+
+  function manualMeasurementChanges(versions, operatorId) {
+    const changes = new Map();
+    if (!operatorId) return changes;
+    (versions || []).forEach(version => {
+      if (version.change_type !== 'edit' || version.changed_by !== operatorId) return;
+      const before = readVersionValue(version.before_value);
+      const after = readVersionValue(version.after_value);
+      if (!Array.isArray(before) || !Array.isArray(after)) return;
+      const previous = new Map(before.map(row => [row.seq, row]));
+      after.forEach(row => {
+        const saved = previous.get(row.seq);
+        const candidate = !saved && readVersionValue(row.original_json).candidate;
+        const original = saved
+          ? { rawDisplayValue: saved.raw_display_value, rawDisplayUnit: saved.raw_display_unit }
+          : candidate ? { rawDisplayValue: candidate.display_value, rawDisplayUnit: candidate.display_unit } : null;
+        const reading = { rawDisplayValue: row.raw_display_value, rawDisplayUnit: row.raw_display_unit };
+        if (original && sameReading(original, reading)) return;
+        changes.set(row.seq, {
+          before: original, after: reading,
+          label: original ? '人工修正' : '人工补录',
+          reason: version.reason || row.review_note,
+        });
+      });
+    });
+    return changes;
+  }
+
+  function addVersionChange(list, label, before, after) {
+    if (after === undefined || before === after) return;
+    const value = after === null || after === '' ? '未填写' : after;
+    const previous = before === null || before === '' ? '未填写' : before;
+    const li = UI.el('li');
+    li.append(UI.el('b', null, label),
+      UI.el('span', null, before === undefined ? value : `${previous} → ${value}`));
+    list.append(li);
+  }
+
+  function versionMeasurementValues(row) {
+    if (!row) return {};
+    const raw = row.rawDisplayValue ?? row.raw_display_value;
+    const unit = row.rawDisplayUnit ?? row.raw_display_unit;
+    const offset = row.videoOffsetSec ?? row.video_offset_sec;
+    const time = row.measuredAt ?? row.measured_at;
+    const normalized = row.normalizedGText ?? row.normalizedG ?? row.normalized_g;
+    const reviewedAt = row.reviewedAt ?? row.reviewed_at;
+    return {
+      reading: raw != null && raw !== '' ? [raw, unit].filter(Boolean).join(' ') : null,
+      normalized: normalized == null || normalized === '' ? undefined : `${normalized} g`,
+      precision: row.decimalPlaces ?? row.decimal_places,
+      offset: offset != null && offset !== '' ? `${offset} 秒` : null,
+      time: time ? UI.fmtDateTime(time) : null,
+      judgement: VERSION_FIELDS.overall[1][row.judgement],
+      reviewed: ('reviewedAt' in row || 'reviewed_at' in row)
+        ? (reviewedAt ? '已人工核对' : '未人工核对') : undefined,
+      reviewedAt: reviewedAt ? UI.fmtDateTime(reviewedAt) : undefined,
+    };
+  }
+
+  function appendMeasurementChanges(container, before, after) {
+    const previous = new Map(before.map(row => [Number(row.seq), row]));
+    const updated = new Map(after.map(row => [Number(row.seq), row]));
+    updated.forEach((row, seq) => {
+      const oldRow = previous.get(seq);
+      const oldValues = versionMeasurementValues(oldRow);
+      const values = versionMeasurementValues(row);
+      const fields = UI.el('ul', 'version-changes');
+      Object.entries(MEASUREMENT_VERSION_FIELDS).forEach(([key, label]) => {
+        if (values[key] == null && !oldRow) return;
+        const old = oldValues[key] ?? (oldRow && values[key] !== undefined ? null : undefined);
+        addVersionChange(fields, label, old, values[key]);
+      });
+      if (!fields.childElementCount) return;
+      const nominal = row.nominalG ?? row.nominal_g ?? oldRow?.nominalG ?? oldRow?.nominal_g;
+      const repeat = row.repeatIndex ?? row.repeat_index ?? oldRow?.repeatIndex ?? oldRow?.repeat_index;
+      const group = UI.el('section', 'version-measurement');
+      group.append(UI.el('b', null, `第 ${seq} 次测量`
+        + (nominal != null ? ` · ${nominal} g 砝码` : '')
+        + (repeat != null ? ` · 组内第 ${repeat} 次` : '')), fields);
+      container.append(group);
+    });
+  }
+
+  function appendVersionOutcome(list, before, after) {
+    const outcomes = VERSION_FIELDS.overall[1];
+    addVersionChange(list, '校验结论', outcomes[before.overallResult] || '待判定',
+      outcomes[after.overallResult] || '待判定');
+    const release = { usable: '可使用', unusable: '不可使用' };
+    addVersionChange(list, '放行结论', release[before.releaseStatus] || '待判定',
+      release[after.releaseStatus] || '待判定');
+  }
+
+  function historicalGroups(rows) {
+    const groups = new Map();
+    rows.slice().sort((a, b) => a.seq - b.seq).forEach((row) => {
+      const nominalG = row.nominalG ?? row.nominal_g;
+      if (!groups.has(nominalG)) groups.set(nominalG, { nominalG, items: [] });
+      groups.get(nominalG).items.push({
+        ...row,
+        rawDisplayValue: row.rawDisplayValue ?? row.raw_display_value,
+        rawDisplayUnit: row.rawDisplayUnit ?? row.raw_display_unit,
+        normalizedG: row.normalizedG ?? row.normalized_g,
+        measuredAt: row.measuredAt ?? row.measured_at,
+        videoOffsetSec: row.videoOffsetSec ?? row.video_offset_sec,
+        lowerLimitG: row.lowerLimitG ?? row.lower_limit_g,
+        upperLimitG: row.upperLimitG ?? row.upper_limit_g,
+        reviewedAt: row.reviewedAt ?? row.reviewed_at,
+        needsReview: row.needsReview ?? Boolean(row.needs_review && !row.reviewed_at),
+      });
+    });
+    return Array.from(groups.values());
+  }
+
+  async function versionMeasurements(data, version, after, getSaved) {
+    const number = Number(version.version_no);
+    if (Array.isArray(after)) return { rows: after };
+    if (data.record.revisions?.some(item => Number(item.versionNo) === number)
+        || Array.isArray(after.measurements)) {
+      const saved = await getSaved(number);
+      if (Array.isArray(saved?.measurements)) return { rows: saved.measurements, record: saved.record };
+    }
+    // Before the next measurement edit, these values still belong to this version.
+    const next = (data.record.versions || []).find((item) => {
+      if (Number(item.version_no) <= number) return false;
+      const values = readVersionValue(item.after_value);
+      return Array.isArray(values) || Array.isArray(values.measurements);
+    });
+    const unchangedArchive = data.record.revisions?.find((item) => Number(item.versionNo) > number
+      && (!next || Number(item.versionNo) < Number(next.version_no)));
+    if (unchangedArchive) {
+      const saved = await getSaved(Number(unchangedArchive.versionNo));
+      if (Array.isArray(saved?.measurements)) return { rows: saved.measurements };
+    }
+    if (next) {
+      const before = readVersionValue(next.before_value);
+      if (Array.isArray(before)) return { rows: before };
+      const saved = await getSaved(Number(next.version_no) - 1);
+      return { rows: Array.isArray(saved?.measurements) ? saved.measurements : null };
+    }
+    return { rows: (data.measurements || []).filter(item => !item.isPrefilled) };
+  }
+
+  function openVersionDetails(data, version, after, changes, measurementChanges, getSaved) {
+    const { record } = data;
+    const content = UI.el('div', 'version-popup');
+    const sections = UI.el('div', 'version-popup-sections');
+    const statuses = VERSION_FIELDS.status[1];
+    const operation = UI.kvGrid([
+      ['操作人', version.changed_by_name || '未记录'],
+      ['操作时间', UI.fmtDateTime(version.changed_at)],
+      ['版本状态', statuses[after.status] || '未记录'],
+      ['版本校验结论', '正在读取…'],
+    ]);
+    const result = operation.querySelector('div:last-child dd');
+    content.append(recordMeta(record), operation);
+    if (changes.childElementCount || measurementChanges.childElementCount || Array.isArray(after.measurements) || version.reason) {
+      const changeSection = UI.el('details', 'change-details version-popup-changes');
+      changeSection.open = !measurementChanges.childElementCount && !Array.isArray(after.measurements);
+      changeSection.append(UI.el('summary', null, '当次变更内容'));
+      if (version.reason) {
+        const note = UI.el('p', 'version-note');
+        note.append(UI.el('b', null, VERSION_NOTES[version.change_type] || '操作说明'),
+          UI.el('span', null, version.reason));
+        changeSection.append(note);
+      }
+      if (changes.childElementCount) changeSection.append(changes.cloneNode(true));
+      if (measurementChanges.childElementCount) changeSection.append(measurementChanges);
+      content.append(changeSection);
+      if (Array.isArray(after.measurements)) {
+        const correction = UI.el('div', 'version-measurements');
+        correction.append(UI.el('p', 'subtle', '正在读取更正前后的正式版本…'));
+        changeSection.append(correction);
+        Promise.all([getSaved(Number(version.version_no) - 1), getSaved(Number(version.version_no))])
+          .then(([before, updated]) => {
+            correction.replaceChildren();
+            if (Array.isArray(before?.measurements) && Array.isArray(updated?.measurements)) {
+              const outcomes = UI.el('ul', 'version-changes');
+              appendVersionOutcome(outcomes, before.record || {}, updated.record || {});
+              if (outcomes.childElementCount) correction.append(outcomes);
+              appendMeasurementChanges(correction, before.measurements, updated.measurements);
+            } else {
+              correction.append(UI.el('p', 'subtle', '以下为该次保存的更正内容。'));
+              appendMeasurementChanges(correction, [], after.measurements);
+            }
+            if (!correction.childElementCount) correction.append(UI.el('p', 'subtle', '测量明细没有变化。'));
+          });
+      }
+    }
+    const measurementSection = UI.el('section', 'version-popup-section');
+    measurementSection.append(UI.el('h3', null, '测量与判定'), sections);
+    content.append(measurementSection);
+    sections.append(UI.el('p', 'subtle', '正在读取该版本的测量明细…'));
+    versionMeasurements(data, version, after, getSaved).then((history) => {
+      sections.replaceChildren();
+      const rows = history.rows?.filter(item => !item.isPrefilled);
+      if (!rows) {
+        result.textContent = '未留存';
+        sections.append(UI.el('p', 'notice', '该版本未留存可核实的测量明细。'));
+        return;
+      }
+      const complete = rows.length === 9 && rows.every(item => ['pass', 'fail'].includes(item.judgement));
+      const overall = history.record ? history.record.overallResult
+        : after.overall || (complete ? (rows.some(item => item.judgement === 'fail') ? 'fail' : 'pass') : null);
+      result.replaceChildren(judgeBadge(overall));
+      if (rows.length) {
+        sections.append(UI.el('p', 'card-note', `已保存 ${rows.length}/9 次测量`),
+          measurementTable(historicalGroups(rows), null, { showVideoOffset: true }));
+      } else {
+        sections.append(UI.el('p', 'card-note', '该版本尚未保存测量明细。'));
+      }
+    }).catch(() => {
+      result.textContent = '读取失败';
+      sections.replaceChildren(UI.el('p', 'notice is-error', '读取该版本失败，请关闭弹窗后重试。'));
+    });
+    return UI.dialog({
+      title: `v${version.version_no} 详情 · ${record.recordNo}`,
+      content,
+      width: 'min(820px, 100%)',
+    });
+  }
+
   /** 版本痕迹（只追加）。 */
-  function versionsTable(versions) {
+  function versionsTable(data) {
+    const { record } = data;
+    const saved = new Map();
+    function getSaved(number) {
+      if (!saved.has(number)) {
+        const path = `/api/records/${encodeURIComponent(record.id)}/versions/${number}`;
+        saved.set(number, UI.api(path).catch(() => {
+          saved.delete(number);
+          return null;
+        }));
+      }
+      return saved.get(number);
+    }
     const { wrap, tbody } = UI.table([
       { label: '版本', cls: 'num' },
       { label: '类型' },
-      { label: '时间' },
-      { label: '说明' },
+      { label: '操作时间' },
+      { label: '操作人' },
+      { label: '变更内容' },
+      { label: '操作' },
     ]);
-    (versions || []).forEach((version) => {
+    wrap.classList.add('version-table');
+    (record.versions || []).forEach((version) => {
       const tr = UI.el('tr');
       tr.append(UI.cell(`v${version.version_no}`, 'num'));
-      tr.append(UI.cell(version.changeLabel || version.change_type));
+      tr.append(UI.cell(version.changeLabel || '记录更新'));
       tr.append(UI.cell(UI.fmtDateTime(version.changed_at)));
+      tr.append(UI.cell(version.changed_by_name || '未记录'));
       const detail = UI.el('td', 'version-detail');
-      detail.append(UI.el('span', null, version.reason || version.changeLabel || '记录状态更新'));
-      if (version.retakeSeqs?.length) {
-        detail.append(UI.el('p', 'card-note', `重测第 ${version.retakeSeqs.join('、')} 次，原尝试保存在修改前记录。`));
+      const before = readVersionValue(version.before_value);
+      const after = readVersionValue(version.after_value);
+      const changes = UI.el('ul', 'version-changes');
+      Object.entries(VERSION_FIELDS).forEach(([key, [label, options, oldKey]]) => {
+        if (!Object.hasOwn(after, key)) return;
+        const old = before.extra?.[oldKey || key] ?? before[key];
+        const oldText = options && old != null ? options[old] || '未记录' : old;
+        const newText = options && after[key] != null ? options[after[key]] || '未记录' : after[key];
+        addVersionChange(changes, label, oldText ?? (version.change_type === 'create' ? undefined : null), newText);
+      });
+      if (after.employeeNo) {
+        const person = [after.operatorName, after.employeeNo].filter(Boolean).join(' · ');
+        addVersionChange(changes, '人员核验', '未核验', `已核验（${person}）`);
       }
-      if (version.before_value || version.after_value) {
-        const changes = UI.el('details', 'change-details');
-        changes.append(UI.el('summary', null, '查看变更'));
-        [['修改前', version.before_value], ['修改后', version.after_value]].forEach(([label, value]) => {
-          if (!value) return;
-          const section = UI.el('div'); section.append(UI.el('b', null, label));
-          let text = value;
-          try { text = JSON.stringify(JSON.parse(value), null, 2); } catch (_) { /* 状态流转保留原文 */ }
-          section.append(UI.el('pre', 'change-value', text)); changes.append(section);
-        });
-        detail.append(changes);
+      if (version.reason) {
+        const note = UI.el('p', 'version-note');
+        note.append(UI.el('b', null, VERSION_NOTES[version.change_type] || '操作说明'),
+          UI.el('span', null, version.reason));
+        detail.append(note);
       }
-      tr.append(detail);
+      if (changes.childElementCount) detail.append(changes);
+      const measurementChanges = UI.el('div', 'version-measurements');
+      if (Array.isArray(after)) appendMeasurementChanges(measurementChanges, Array.isArray(before) ? before : [], after);
+      const measurementCount = measurementChanges.childElementCount || after.measurements?.length || 0;
+      if (measurementCount) detail.append(UI.el('span', 'subtle', `修改了 ${measurementCount} 次测量`));
+      if (!detail.childElementCount) {
+        detail.append(UI.el('span', 'subtle', '未记录具体变更内容'));
+      }
+      const actions = UI.el('td');
+      actions.append(UI.button('查看详情', {
+        small: true,
+        title: `查看 v${version.version_no} 的测量结果与变更`,
+        onClick: () => openVersionDetails(data, version, after, changes, measurementChanges.cloneNode(true), getSaved),
+      }));
+      tr.append(detail, actions);
       tbody.append(tr);
     });
     return wrap;
@@ -352,6 +654,7 @@
     statusBadge, resultBadge, judgeBadge,
     fmtNominal, fmtOffset, stepsBar, recordMeta, recordTitle,
     evidenceBar, openEvidence, measurementTable, versionsTable,
+    manualMeasurementChanges,
     confirmRecord, rejectRecord,
   };
 })(window);

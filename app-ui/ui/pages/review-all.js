@@ -61,6 +61,7 @@
       { value: '', label: '全部' },
       { value: 'pending_review', label: '待复核' },
       { value: 'confirmed', label: '已确认' },
+      { value: 'correction_pending', label: '申请更正' },
       { value: 'rejected', label: '已退回' },
     ]);
 
@@ -139,7 +140,7 @@
     if (state.since.value) params.set('since', state.since.value);
     if (state.until.value) params.set('until', state.until.value);
     if (state.result.value) params.set('result', state.result.value);
-    if (state.status.value) params.set('status', state.status.value);
+    if (state.status.value) params.set('display_status', state.status.value);
     selectedBalances(state).forEach((id) => params.append('balance', id));
 
     try {
@@ -190,7 +191,13 @@
       tr.append(resultCell);
 
       const statusCell = UI.el('td');
-      statusCell.append(Review.statusBadge(row));
+      if (row.displayStatus === 'correction_pending') {
+        const badge = UI.badge(row.displayStatusLabel, 'amber');
+        badge.title = '更正申请待审批';
+        statusCell.append(badge);
+      } else {
+        statusCell.append(Review.statusBadge(row));
+      }
       tr.append(statusCell);
 
       const actionCell = UI.el('td');

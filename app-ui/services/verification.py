@@ -46,6 +46,7 @@ STATUS_LABELS = {
     "confirmed": "已确认",
     "rejected": "已退回",
 }
+DISPLAY_STATUS_LABELS = {**STATUS_LABELS, "correction_pending": "申请更正"}
 
 RESULT_LABELS = {
     "pass": "合格",
@@ -1254,11 +1255,14 @@ def reject_record(
 # --------------------------------------------------------------------------- #
 def _decorate(row: dict) -> dict:
     """把列表行转成界面用的驼峰形状。"""
+    display_status = row["display_status"]
     return {
         "id": row["id"],
         "recordNo": row["record_no"],
         "status": row["status"],
         "statusLabel": STATUS_LABELS.get(row.get("status"), row.get("status")),
+        "displayStatus": display_status,
+        "displayStatusLabel": DISPLAY_STATUS_LABELS.get(display_status, display_status),
         "versionNo": row.get("version_no"),
         "verifiedOn": row.get("verified_on"),
         "result": row.get("overall_result"),
@@ -1295,27 +1299,32 @@ def list_records(
     since: str | None = None,
     until: str | None = None,
     results: list[str] | None = None,
+    own_only: bool = False,
+    display_status: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict:
     actor = actor or {}
     role = actor.get("role", "")
     # 没有 view_all 权限就只看自己的记录（FR-QRY-01 权限隔离）
-    operator_id = None if has_permission(role, "verification.view_all") else actor.get("id")
-    if not operator_id and not has_permission(role, "verification.view_all"):
+    view_all = has_permission(role, "verification.view_all")
+    operator_id = actor.get("id") if own_only or not view_all else None
+    if not operator_id and (own_only or not view_all):
         raise ForbiddenError("没有查看记录的权限")
 
     statuses = [s for s in (statuses or []) if s in STATUS_LABELS]
     results = [r for r in (results or []) if r in RESULT_LABELS]
+    if display_status and display_status not in DISPLAY_STATUS_LABELS:
+        raise ValidationError("记录显示状态取值不合法")
 
     rows = vmodel.query(
         db, statuses=statuses or ["pending_review", "confirmed", "rejected"],
         balance_ids=balance_ids, since=since, until=until, results=results,
-        operator_id=operator_id, limit=limit, offset=offset)
+        operator_id=operator_id, display_status=display_status, limit=limit, offset=offset)
     total = vmodel.count(
         db, statuses=statuses or ["pending_review", "confirmed", "rejected"],
         balance_ids=balance_ids, since=since, until=until, results=results,
-        operator_id=operator_id)
+        operator_id=operator_id, display_status=display_status)
 
     return {
         "rows": [_decorate(row) for row in rows],
@@ -1363,6 +1372,138 @@ def _measurement_dict(row: dict) -> dict:
         "reviewNote": row.get("review_note"),
         "original": json.loads(row["original_json"]) if row.get("original_json") else None,
         "isCorrected": bool(row["is_corrected"]),
+    }
+
+
+def _group_measurements(measurements):
+    groups = []
+    for item in measurements:
+        if not groups or groups[-1]["groupIndex"] != item["groupIndex"]:
+            groups.append({
+                "groupIndex": item["groupIndex"],
+                "nominalG": item["nominalG"],
+                "lowerLimitG": item["lowerLimitG"],
+                "upperLimitG": item["upperLimitG"],
+                "items": [],
+            })
+        groups[-1]["items"].append(item)
+    return groups
+
+
+_CORRECTION_CONDITIONS = {
+    "cleanliness": "cleanliness",
+    "levelStatus": "level_status",
+    "innerCalibResult": "inner_calib_result",
+    "outerCalibResult": "outer_calib_result",
+    "abnormalNote": "abnormal_note",
+}
+_CORRECTION_ROW_FIELDS = {
+    "nominalG": "nominal_g", "groupIndex": "group_index", "repeatIndex": "repeat_index",
+    "rawDisplayValue": "raw_display_value", "rawDisplayUnit": "raw_display_unit",
+    "measuredAt": "measured_at", "videoOffsetSec": "video_offset_sec", "isCorrected": "is_corrected",
+}
+
+
+def _same_measurement_time(before, after):
+    if before == after:
+        return True
+    if not before or not after:
+        return False
+    try:
+        return datetime.fromisoformat(before.replace("Z", "+00:00")) == datetime.fromisoformat(after.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return False
+
+
+def correction_detail(db, *, actor, correction_id):
+    """Show the application against its own base version, using the approval rules for proposed readings."""
+    if not has_permission((actor or {}).get("role", ""), "correction.approve"):
+        raise ForbiddenError("没有更正审批权限")
+    row = correction_model.find(db, correction_id)
+    if not row:
+        raise NotFoundError("更正申请不存在")
+    correction = _correction_payload(row)
+    changes = correction["changes"]
+    rid = row["verification_id"]
+    current = get_record(db, rid, actor=actor)
+    current_version = current["record"]["versionNo"]
+    base_version = changes.get("_baseVersion")
+    if base_version is None and row["status"] == "pending":
+        base_version = current_version
+
+    versions = {saved["version_no"]: saved["payload"] for saved in evidence.revisions(db, rid)}
+
+    def saved_version(number):
+        if number is not None and number in versions:
+            return json.loads(versions[number])
+        if number == current_version:
+            return current
+        return None
+
+    base = saved_version(base_version)
+    record = (base or current)["record"]
+    old_items = {item["seq"]: item for item in (base or {}).get("measurements", [])}
+    updated = dict(old_items)
+    conditions = dict(record.get("extra") or {})
+    fields = []
+    message = None
+    can_approve = row["status"] == "pending" and base_version == current_version and record["status"] == "confirmed"
+    if not base:
+        message = "该申请的原版本未留存，无法核对完整测量明细。"
+    elif row["status"] == "pending" and not can_approve:
+        message = "正式记录版本已变化，请核对原申请并拒绝后重新发起。"
+
+    for key in ("remark", *_CORRECTION_CONDITIONS):
+        if key not in changes:
+            continue
+        before = record.get("remark") if key == "remark" else conditions.get(key)
+        if base is None or before != changes[key]:
+            fields.append({"key": key, "before": before if base else None, "after": changes[key]})
+        if key != "remark":
+            conditions[key] = changes[key]
+
+    if base and row["status"] == "approved":
+        formal = saved_version(base_version + 1)
+        if formal:
+            updated = {item["seq"]: item for item in formal["measurements"]}
+        else:
+            message = "更正后的正式版本未留存，当前仅显示申请前的测量明细。"
+    elif base and changes.get("measurements"):
+        previous = {
+            seq: {old_key: item.get(key) for key, old_key in _CORRECTION_ROW_FIELDS.items()}
+            for seq, item in old_items.items()
+        }
+        try:
+            prepared = measurement_review.clean_edits(
+                db, {"id": rid, "video_started_at": record.get("videoStartedAt")},
+                changes["measurements"], {"id": row["requested_by"]}, row["reason"], previous_rows=previous)
+            for seq, _, values in prepared:
+                item = _measurement_dict({**values, "seq": seq, "confidence": old_items.get(seq, {}).get("confidence")})
+                updated[seq] = item
+        except (ValidationError, ConflictError) as exc:
+            message = f"无法预览申请值。{exc}"
+            can_approve = False
+
+    measurements = []
+    for seq, item in sorted(updated.items()):
+        old = old_items.get(seq)
+        changed = (old is None or any(
+            old.get(key) != item.get(key) for key in ("rawDisplayValue", "rawDisplayUnit", "videoOffsetSec")
+        ) or not _same_measurement_time(old.get("measuredAt"), item.get("measuredAt")))
+        if changed:
+            item = {**item, "correctionChanged": True, "correctionBefore": old}
+        else:
+            item = old
+        measurements.append(item)
+    result = _overall([item["judgement"] for item in measurements]) if len(measurements) == 9 else None
+    release = ("unusable" if result == "fail" else compute_release_status({
+        old_key: conditions.get(key) for key, old_key in _CORRECTION_CONDITIONS.items()
+    })) if base else None
+    return {
+        "correction": correction, "record": record, "baseVersion": base_version,
+        "groups": _group_measurements(measurements), "measurements": measurements,
+        "fields": fields, "conditions": conditions if base else {}, "overallResult": result,
+        "releaseStatus": release, "canApprove": can_approve, "previewMessage": message,
     }
 
 
@@ -1489,17 +1630,7 @@ def get_record(db: SQLiteDatabase, record_id: str, *, actor: dict | None) -> dic
     task = task_model.by_record(db, record_id)
     extra = vmodel.extra_of(db, record_id)
 
-    groups: list[dict] = []
-    for item in measurements:
-        if not groups or groups[-1]["groupIndex"] != item["groupIndex"]:
-            groups.append({
-                "groupIndex": item["groupIndex"],
-                "nominalG": item["nominalG"],
-                "lowerLimitG": item["lowerLimitG"],
-                "upperLimitG": item["upperLimitG"],
-                "items": [],
-            })
-        groups[-1]["items"].append(item)
+    groups = _group_measurements(measurements)
 
     header = {
         "id": record["id"],

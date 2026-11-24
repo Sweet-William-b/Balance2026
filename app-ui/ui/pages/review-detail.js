@@ -29,10 +29,10 @@
       return;
     }
 
-    load(root, recordId);
+    load(root, recordId, Boolean(context.correct));
   }
 
-  async function load(root, recordId) {
+  async function load(root, recordId, correct = false) {
     if (root.dataset.recordId !== recordId) return;
     UI.clear(root);
     root.append(UI.el('p', 'card-note', '正在加载记录……'));
@@ -41,6 +41,14 @@
       const data = await UI.api(`/api/records/${encodeURIComponent(recordId)}`);
       if (root.dataset.recordId !== recordId) return;
       render(root, recordId, data);
+      if (correct && location.hash.endsWith('?correct=1')) {
+        history.replaceState(null, '', location.hash.slice(0, -'?correct=1'.length));
+        const session = global.Balance.getSession();
+        if (session.role === 'operator' && data.record.status === 'rejected'
+            && data.record.operator?.id === session.user?.id) {
+          await global.MeasurementEditor.open(data, () => load(root, recordId));
+        }
+      }
     } catch (err) {
       if (root.dataset.recordId !== recordId) return;
       UI.clear(root);
@@ -248,6 +256,7 @@
         body: {},
       });
       UI.toast(resubmit ? '已重新提交复核' : '已提交复核', 'info');
+      if (resubmit) global.Balance.refreshReturnedRecords();
       await load(root, recordId);
     } catch (err) {
       UI.toast(`提交失败：${err.message}`, 'error');
@@ -460,7 +469,9 @@
         measureCard.append(UI.el('p', 'notice is-warn', recognitionWarnings[warning]));
       }
     });
-    measureCard.append(Review.measurementTable(groups, videoEl));
+    const manualChanges = role === 'reviewer'
+      ? Review.manualMeasurementChanges(record.versions, record.operator?.id) : undefined;
+    measureCard.append(Review.measurementTable(groups, videoEl, { manualChanges }));
     workspace.append(measureCard, support);
     root.append(workspace);
     if (measurements.some(item => item.needsReview) || measurements.length !== 9) {
@@ -517,7 +528,7 @@
 
     /* ── 版本痕迹 ─────────────────────────────────────────────── */
     const versionCard = UI.card('版本痕迹');
-    versionCard.append(Review.versionsTable(record.versions));
+    versionCard.append(Review.versionsTable(data));
     root.append(UI.disclosure('版本记录', Array.from(versionCard.children).slice(1), {
       meta: `v${record.versionNo} · ${(record.versions || []).length} 次变更`,
     }));

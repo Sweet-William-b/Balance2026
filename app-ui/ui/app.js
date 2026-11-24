@@ -239,12 +239,15 @@ function keyFromRoute(route) {
 /** 解析地址栏 hash：记录详情支持工作台/复核两种入口。 */
 function parseHash() {
   const hash = location.hash || '';
-  const detail = hash.match(/^#\/(?:review|workbench)\/records\/([^/?#]+)/);
+  const [path, query] = hash.split('?');
+  const params = new URLSearchParams(query);
+  const detail = path.match(/^#\/(?:review|workbench)\/records\/([^/?#]+)/);
   if (detail) {
-    return { key: 'review.record', param: decodeURIComponent(detail[1]) };
+    return { key: 'review.record', param: decodeURIComponent(detail[1]), correct: params.get('correct') === '1' };
   }
-  const key = keyFromRoute(hash);
-  return key ? { key, param: null } : null;
+  const key = keyFromRoute(path);
+  const param = key === 'workbench.mine' && params.get('status') === 'rejected' ? 'rejected' : null;
+  return key ? { key, param } : null;
 }
 
 /** 当前地址栏 hash 对应的页面 key。 */
@@ -311,7 +314,7 @@ function stopMediaPlayback() {
 }
 
 /** 切换视图。 */
-function navigate(key, param = null) {
+function navigate(key, param = null, { correct = false } = {}) {
   stopMediaPlayback();
   const info = ROUTE_INFO[key] || { title: key, desc: '', phase: null };
   const implemented = (IMPLEMENTED_PAGES.has(key) || EXTRA_PAGES.has(key))
@@ -346,7 +349,7 @@ function navigate(key, param = null) {
     const root = document.getElementById(VIEW_IDS[key]);
     if (page && typeof page.mount === 'function' && root) {
       try {
-        page.mount(root, { param });
+        page.mount(root, { param, correct });
       } catch (err) {
         clear(root);
         const box = document.createElement('p');
@@ -398,12 +401,67 @@ function goTo(key) {
 }
 
 /** 打开某条记录详情：检测人员走工作台路径，复核人员走复核路径。 */
-function openRecord(recordId) {
+function openRecord(recordId, { correct = false } = {}) {
   if (!recordId) return;
   const base = SESSION.role === 'operator'
     ? '#/workbench/records/'
     : '#/review/records/';
-  location.hash = base + encodeURIComponent(recordId);
+  const route = base + encodeURIComponent(recordId);
+  location.hash = correct ? `${route}?correct=1` : route;
+}
+
+let returnedRequest = 0;
+let returnedReminderPending = false;
+
+async function refreshReturnedRecords({ showReminder = false } = {}) {
+  if (SESSION.role !== 'operator' || !SESSION.user?.id) return;
+  returnedReminderPending ||= showReminder;
+  const userId = SESSION.user.id;
+  const request = ++returnedRequest;
+  let data;
+  try {
+    data = await UI.api('/api/records?status=rejected&mine=1&limit=5');
+  } catch (err) {
+    return;
+  }
+  if (request !== returnedRequest || SESSION.user?.id !== userId) return;
+  const link = el.nav.querySelector('.nav-item[data-key="workbench.mine"]');
+  const count = Number(data.total) || 0;
+  const dot = link?.querySelector('.nav-return-dot');
+  if (dot) {
+    dot.hidden = count === 0;
+    if (count) link.setAttribute('aria-label', `我的记录，${count} 条退回待处理`);
+    else link.removeAttribute('aria-label');
+  }
+  const rows = (data.rows || []).filter(row => row.operatorId === userId && row.status === 'rejected');
+  if (!returnedReminderPending) return;
+  returnedReminderPending = false;
+  if (!rows.length) return;
+  const content = UI.el('ul', 'returned-records');
+  rows.forEach(row => {
+    const item = UI.el('li');
+    item.append(UI.el('b', null, row.recordNo),
+      UI.el('p', null, row.rejectReason || '未填写退回原因'));
+    content.append(item);
+  });
+  const options = rows.map(row => ({ value: row.id, label: row.recordNo }));
+  if (count > rows.length) options.push({ value: 'all', label: '查看全部退回记录' });
+  const picked = await UI.modal({
+    title: '有校验记录被退回',
+    hint: count > rows.length ? `你有 ${count} 条记录待修正，以下显示 ${rows.length} 条。`
+      : `你有 ${count} 条记录待修正。`,
+    width: 'min(520px, 100%)',
+    content,
+    fields: options.length > 1 ? [
+      { name: 'recordId', label: '要处理的记录', type: 'select', options, value: rows[0].id, required: true },
+    ] : [],
+    submitText: '去修正',
+    cancelText: '稍后处理',
+    onSubmit: values => values.recordId || rows[0].id,
+  });
+  if (!picked || SESSION.user?.id !== userId) return;
+  if (picked === 'all') location.hash = '#/workbench/mine?status=rejected';
+  else openRecord(picked, { correct: true });
 }
 
 /**
@@ -431,6 +489,13 @@ function renderNav(session) {
       link.href = item.route || '#';
       link.dataset.key = item.key;
       link.textContent = item.label;
+      if (item.key === 'workbench.mine' && item.enabled && session.role === 'operator') {
+        const dot = document.createElement('span');
+        dot.className = 'nav-return-dot';
+        dot.hidden = true;
+        dot.setAttribute('aria-hidden', 'true');
+        link.appendChild(dot);
+      }
 
       if (!item.enabled) {
         // 无权限：保留在固定位置，置灰 + 标注，并且点不动
@@ -461,6 +526,7 @@ function renderNav(session) {
                  + `对当前角色（${SESSION.roleLabel}）不可用。`, 'info');
       return;
     }
+    if (key === 'workbench.mine') refreshReturnedRecords();
     goTo(key);
   });
 }
@@ -1956,6 +2022,7 @@ window.Balance = {
   goTo,
   openRecord,
   navigate,
+  refreshReturnedRecords,
   toast,
   helpers: { $, clear, dash, setText, formatDuration, formatMinutes, formatSize },
 };
@@ -1986,13 +2053,13 @@ async function boot() {
   const landingKey = keyFromRoute(session.landing) || 'workbench.new';
   const initialRoute = parseHash();
   const initialKey = initialRoute ? initialRoute.key : landingKey;
-  navigate(initialKey, initialRoute ? initialRoute.param : null);
+  navigate(initialKey, initialRoute?.param ?? null, initialRoute || {});
   if (session.landing && !location.hash) {
     history.replaceState(null, '', session.landing);   // 不触发 hashchange
   }
   window.addEventListener('hashchange', () => {
     const route = parseHash();
-    if (route) navigate(route.key, route.param);
+    if (route) navigate(route.key, route.param, route);
   });
 
   loadHealthInfo();                          // 页脚显示引擎位置（服务端告知）
@@ -2019,6 +2086,7 @@ async function boot() {
   window.addEventListener('pagehide', stopMediaPlayback);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && STATE.taskId && STATE.pollTimer) pollOnce();
+    if (!document.hidden) refreshReturnedRecords();
   });
 
   // 开发辅助：?sample=1 直接看填满数据的布局
@@ -2035,6 +2103,13 @@ async function boot() {
   }
 
   restoreOnBoot();                           // 刷新后接管仍在内存里的作业
+  let showReminder = false;
+  try {
+    const loginUser = sessionStorage.getItem('balance-jiaoyan-returned-login');
+    showReminder = loginUser === SESSION.user.id;
+    sessionStorage.removeItem('balance-jiaoyan-returned-login');
+  } catch (err) { /* 浏览器禁用会话存储 */ }
+  refreshReturnedRecords({ showReminder });
 }
 
 boot();
