@@ -1,4 +1,4 @@
-"""v1 记录查询（只读）。
+"""v1 记录查询与校验人员核对。
 
     GET /api/v1/records          分页查询授权记录
     GET /api/v1/records/{id}     记录详情（九次明细、快照、复核信息）
@@ -15,7 +15,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 
 from models import tasks as task_model
-from services import verification as verification_service
+from services import measurement_review, verification as verification_service
 from services.errors import ValidationError
 
 from . import guard, serialize
@@ -188,6 +188,7 @@ def _slots(record: dict, measurements: list[dict]) -> list[dict]:
             anomalies = _anomalies(item)
             slots.append({
                 "measurement_seq": seq,
+                "review_seq": item["seq"],
                 "nominal_value_g": nominal_text,
                 "raw_value": item.get("rawDisplayValue"),
                 "raw_unit": item.get("rawDisplayUnit"),
@@ -214,6 +215,56 @@ def get_record(request: Request) -> tuple[int, dict]:
     guard.require(request, "record:read")
     data = verification_service.get_record(
         request.db, request.path_param("id"), actor=request.actor)
+    return _record_payload(request, data)
+
+
+def _review_args(request: Request) -> dict:
+    version = request.need("version_no")
+    if type(version) is not int or version < 1:
+        raise ValidationError("version_no 必须是正整数")
+    return dict(actor=request.actor, record_id=request.path_param("id"),
+                expected_version=version, client_ip=request.client_ip)
+
+
+def _reason(request: Request) -> str:
+    reason = request.need("reason")
+    if not isinstance(reason, str) or len(reason) > 1000:
+        raise ValidationError("核对依据或修正原因须为 1000 字以内的文本")
+    return reason
+
+
+def edit_measurements(request: Request) -> tuple[int, dict]:
+    data = measurement_review.edit_measurements(
+        request.db, **_review_args(request), edits=request.need("measurements"),
+        reason=_reason(request))
+    return _record_payload(request, data)
+
+
+def set_conditions(request: Request) -> tuple[int, dict]:
+    note = request.get("abnormal_note")
+    if note is not None and (not isinstance(note, str) or len(note) > 1000):
+        raise ValidationError("异常说明须为 1000 字以内的文本")
+    data = verification_service.set_conditions(
+        request.db, **_review_args(request), cleanliness=request.get("cleaning_status"),
+        level_status=request.get("level_status"),
+        inner_calib_result=request.get("internal_calibration_result"),
+        outer_calib_result=request.get("external_calibration_result"), abnormal_note=note)
+    return _record_payload(request, data)
+
+
+def verify_operator(request: Request) -> tuple[int, dict]:
+    data = verification_service.verify_operator_manually(
+        request.db, **_review_args(request), operator_id=request.need_str("operator_id"),
+        reason=_reason(request))
+    return _record_payload(request, data)
+
+
+def submit(request: Request) -> tuple[int, dict]:
+    return _record_payload(request, verification_service.submit_record(
+        request.db, **_review_args(request)))
+
+
+def _record_payload(request: Request, data: dict) -> tuple[int, dict]:
     record = data["record"]
     task = task_model.by_record(request.db, record["id"])
 
@@ -223,7 +274,19 @@ def get_record(request: Request) -> tuple[int, dict]:
         reviewer_payload = {"id": reviewer["id"], "name": reviewer.get("name")}
 
     extra = record.get("extra") or {}
-
+    actor = request.actor or {}
+    own_operator = (actor.get("role") == "operator"
+                    and actor.get("id") == (record.get("operator") or {}).get("id"))
+    actions = []
+    identity_option = None
+    if own_operator and record["status"] in ("draft", "rejected", "pending_review"):
+        actions.extend(("measurements", "conditions"))
+        if record["status"] != "pending_review":
+            actions.append("submit")
+            identity_option = next((user for user in record["operatorIdentityOptions"]
+                                    if user["id"] == actor["id"]), None)
+            if identity_option:
+                actions.append("operator-verification")
     return 200, {
         "record_id": record["id"],
         "record_no": record["recordNo"],
@@ -259,10 +322,14 @@ def get_record(request: Request) -> tuple[int, dict]:
         "review_comment": record.get("rejectReason"),
         "task_id": task["id"] if task else None,
         "video_started_at": record.get("videoStartedAt"),
+        "video_url": (record.get("video") or {}).get("url"),
+        "review_actions": actions,
         "time_status": record.get("timeStatus"),
         "recognition_evidence": record.get("recognitionEvidence") or {},
         "collection": record.get("collection") or {},
         "operator_verification_required": (record.get("operatorIdentityStatus") == "unverified"
                                            and not record.get("operatorIdentityReview")),
         "visual_candidates": record.get("visualCandidates") or [],
+        "operator_verification_option": identity_option,
+        "tail_measurement_candidate": record.get("tailMeasurementCandidate"),
     }

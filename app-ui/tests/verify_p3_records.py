@@ -274,10 +274,11 @@ expect_error("别人不能提交我的记录", ForbiddenError, service.submit_re
              db, actor=operator2, record_id=record_id)
 
 fill_conditions(record_id, operator)
+conditions_version = service.get_record(db, record_id, actor=operator)["record"]["versionNo"]
 submitted = service.submit_record(db, actor=operator, record_id=record_id)["record"]
 check("提交后进入待复核", submitted["status"] == "pending_review",
       submitted["statusLabel"])
-check("版本号 +1", submitted["versionNo"] == 2, str(submitted["versionNo"]))
+check("版本号 +1", submitted["versionNo"] == conditions_version + 1, str(submitted["versionNo"]))
 check("有校验人员签字时间", bool(submitted["submittedAt"]))
 check("版本痕迹：submit",
       submitted["versions"][-1]["change_type"] == "submit",
@@ -295,7 +296,7 @@ check("复核确认后状态为已确认", confirmed["status"] == "confirmed",
 check("确认后锁定", bool(confirmed["lockedAt"]))
 check("记录复核人员", confirmed["reviewer"]["name"] == "齐一",
       str(confirmed["reviewer"]["name"]))
-check("版本号再 +1", confirmed["versionNo"] == 3, str(confirmed["versionNo"]))
+check("版本号再 +1", confirmed["versionNo"] == submitted["versionNo"] + 1, str(confirmed["versionNo"]))
 expect_error("已确认不能再确认", ConflictError, service.confirm_record,
              db, actor=reviewer, record_id=record_id)
 

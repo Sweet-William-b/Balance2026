@@ -52,6 +52,10 @@ ROUTES: tuple[Route, ...] = (
 
     Route("GET",  "/api/v1/records",       records_api.list_records, "record:read"),
     Route("GET",  "/api/v1/records/{id}",  records_api.get_record, "record:read"),
+    Route("PATCH", "/api/v1/records/{id}/measurements", records_api.edit_measurements, "record:edit"),
+    Route("PATCH", "/api/v1/records/{id}/conditions", records_api.set_conditions, "record:edit"),
+    Route("POST", "/api/v1/records/{id}/operator-verification", records_api.verify_operator, "record:edit"),
+    Route("POST", "/api/v1/records/{id}/submit", records_api.submit, "record:submit"),
 )
 
 

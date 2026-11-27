@@ -699,59 +699,61 @@ def set_conditions(
     inner_calib_result,
     outer_calib_result,
     abnormal_note: str | None = None,
+    expected_version: int | None = None,
     client_ip: str | None = None,
 ) -> dict:
-    """录入/修改使用前条件并重算放行状态。
-
-    检测人员可在草稿/已退回时填写；复核人员可在待复核时补录。
-    已确认记录只能走受控更正。
-    """
+    """更新使用前条件，版本化写入并重算放行状态。"""
     actor = actor or {}
-    record = vmodel.find(db, record_id)
-    if record is None:
-        raise NotFoundError("记录不存在")
-
-    owner = record.get("operator_id") == actor.get("id")
-    reviewer = has_permission(actor.get("role", ""), "verification.confirm")
-    if owner and record["status"] in ("draft", "rejected"):
-        pass
-    elif reviewer and record["status"] == "pending_review":
-        pass
-    else:
-        raise ForbiddenError("当前状态或角色不能修改使用前条件")
-
-    values = {
-        "cleanliness": _condition(cleanliness, "cleanliness"),
-        "level_status": _condition(level_status, "level_status"),
-        "inner_calib_result": _condition(inner_calib_result, "inner_calib_result"),
-        "outer_calib_result": _condition(outer_calib_result, "outer_calib_result"),
-    }
-    if any(value is None for value in values.values()):
-        raise ValidationError("清洁、水平、内部校正、外部校验四项必须全部填写")
-
-    measurement_review.require_conditions({**values, "abnormal_note": abnormal_note},
-                                          vmodel.measurements_of(db, record_id))
-
-    release = compute_release_status(values, record.get("overall_result"))
-    at = now_iso()
     with db.transaction():
-        vmodel.upsert_extra(
-            db, record_id,
-            cleanliness=values["cleanliness"],
-            level_status=values["level_status"],
-            inner_calib_result=values["inner_calib_result"],
-            outer_calib_result=values["outer_calib_result"],
-            abnormal_note=(abnormal_note or "").strip()[:1000] or None,
-            at=at, by=actor.get("id"),
-        )
-        vmodel.set_release_status(db, record_id, release)
-        audit.record(
-            db, action="correct", actor=actor, target_type="verification",
-            target_id=record_id,
-            after={**values, "release_status": release},
-            detail=f"更新使用前条件：{record['record_no']}",
-            client_ip=client_ip,
-        )
+        record = vmodel.find(db, record_id)
+        if record is None:
+            raise NotFoundError("记录不存在")
+        owner = record.get("operator_id") == actor.get("id")
+        status = record["status"]
+        operator_edit = owner and actor.get("role") == "operator"
+        reviewer_edit = has_permission(actor.get("role", ""), "verification.confirm")
+        if expected_version is not None:
+            if not operator_edit:
+                raise ForbiddenError("只能核对本人的记录")
+            if expected_version != record["version_no"] or status not in ("draft", "rejected", "pending_review"):
+                raise ConflictError("记录已更新，请刷新后重新核对")
+        elif not ((owner and status in ("draft", "rejected")) or
+                  (reviewer_edit and status == "pending_review")):
+            raise ForbiddenError("当前状态或角色不能修改使用前条件")
+
+        values = {
+            "cleanliness": _condition(cleanliness, "cleanliness"),
+            "level_status": _condition(level_status, "level_status"),
+            "inner_calib_result": _condition(inner_calib_result, "inner_calib_result"),
+            "outer_calib_result": _condition(outer_calib_result, "outer_calib_result"),
+            "abnormal_note": (abnormal_note or "").strip()[:1000] or None,
+        }
+        measurement_review.require_conditions(values, vmodel.measurements_of(db, record_id))
+        extra = vmodel.extra_of(db, record_id) or {}
+        before = {key: extra.get(key) for key in values}
+        if before != values:
+            release = compute_release_status(values, record.get("overall_result"))
+            version = record["version_no"]
+            at = now_iso()
+            if not evidence.claim_version(db, record_id, version, status):
+                raise ConflictError("记录已更新，请刷新后重新核对")
+            if expected_version is not None and status == "pending_review":
+                evidence.recall_for_edit(db, record_id)
+            vmodel.upsert_extra(db, record_id, **values, at=at, by=actor.get("id"))
+            vmodel.set_release_status(db, record_id, release)
+            after = {**values, "release_status": release}
+            vmodel.insert_version(
+                db, version_id=new_id(), verification_id=record_id,
+                version_no=version + 1, change_type="edit", changed_at=at,
+                changed_by=actor.get("id"), reason="更新使用前条件",
+                before_value=json.dumps(before, ensure_ascii=False),
+                after_value=json.dumps(after, ensure_ascii=False),
+            )
+            audit.record(
+                db, action="correct", actor=actor, target_type="verification",
+                target_id=record_id, before=before, after=after,
+                detail=f"更新使用前条件：{record['record_no']}", client_ip=client_ip,
+            )
     return get_record(db, record_id, actor=actor)
 
 
@@ -1078,12 +1080,15 @@ def submit_record(
     *,
     actor: dict | None,
     record_id: str,
+    expected_version: int | None = None,
     client_ip: str | None = None,
 ) -> dict:
     record = vmodel.find(db, record_id)
     if record is None:
         raise NotFoundError("记录不存在")
     _require_owner(actor or {}, record)
+    if expected_version is not None and expected_version != record["version_no"]:
+        raise ConflictError("记录已更新，请刷新后重新提交")
     if record["status"] not in ("draft", "rejected"):
         raise ConflictError(
             f"当前状态（{STATUS_LABELS.get(record['status'], record['status'])}）"
@@ -1144,6 +1149,7 @@ def confirm_record(
     record_id: str,
     note: str | None = None,
     collection_time_checked: bool = False,
+    expected_version: int | None = None,
     client_ip: str | None = None,
 ) -> dict:
     if not has_permission((actor or {}).get("role", ""), "verification.confirm"):
@@ -1151,6 +1157,8 @@ def confirm_record(
     record = vmodel.find(db, record_id)
     if record is None:
         raise NotFoundError("记录不存在")
+    if expected_version is not None and expected_version != record["version_no"]:
+        raise ConflictError("记录已更新，请刷新后重新复核")
     if record["status"] != "pending_review":
         raise ConflictError(
             f"当前状态（{STATUS_LABELS.get(record['status'], record['status'])}）"
@@ -1210,6 +1218,7 @@ def reject_record(
     actor: dict | None,
     record_id: str,
     reason: str,
+    expected_version: int | None = None,
     client_ip: str | None = None,
 ) -> dict:
     record = vmodel.find(db, record_id)
@@ -1218,6 +1227,8 @@ def reject_record(
     reason = (reason or "").strip()
     if not reason:
         raise ValidationError("退回必须填写原因")
+    if expected_version is not None and expected_version != record["version_no"]:
+        raise ConflictError("记录已更新，请刷新后重新复核")
     if record["status"] != "pending_review":
         raise ConflictError(
             f"当前状态（{STATUS_LABELS.get(record['status'], record['status'])}）"
@@ -1227,6 +1238,8 @@ def reject_record(
     at = now_iso()
 
     with db.transaction():
+        if vmodel.find(db, record_id)["version_no"] != record["version_no"]:
+            raise ConflictError("记录已更新，请刷新后重新退回")
         vmodel.mark_rejected(db, record_id, at=at, by=(actor or {}).get("id"),
                              version_no=version_no, reason=reason)
         vmodel.insert_version(

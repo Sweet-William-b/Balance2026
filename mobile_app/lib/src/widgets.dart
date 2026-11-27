@@ -3,6 +3,24 @@ import 'package:flutter/material.dart';
 const navy = Color(0xff19375b);
 const blue = Color(0xff3076b8);
 
+Widget note(String text, {bool error = false}) => Container(
+  width: double.infinity,
+  padding: const EdgeInsets.all(14),
+  decoration: BoxDecoration(
+    color: error ? const Color(0xfffff5df) : const Color(0xffedf3f9),
+    borderRadius: BorderRadius.circular(6),
+    border: Border.all(
+      color: error ? const Color(0xffefb94a) : const Color(0xffc8d6e6),
+    ),
+  ),
+  child: Text(
+    text,
+    style: TextStyle(
+      color: error ? const Color(0xff9b6100) : const Color(0xff19375b),
+    ),
+  ),
+);
+
 class SectionHeading extends StatelessWidget {
   const SectionHeading(this.title, {super.key, this.subtitle});
   final String title;

@@ -619,7 +619,7 @@
       }],
       onSubmit: async (values) => UI.api(
         `/api/records/${encodeURIComponent(record.id)}/confirm`,
-        { method: 'POST', body: { note: values.note, collectionTimeChecked: values.timeChecked === 'checked' } }),
+        { method: 'POST', body: { versionNo: record.versionNo, note: values.note, collectionTimeChecked: values.timeChecked === 'checked' } }),
     });
     if (result) UI.toast(`已确认并锁定 ${record.recordNo}`, 'info');
     return Boolean(result);
@@ -642,7 +642,7 @@
           throw new Error('退回必须填写原因');
         }
         return UI.api(`/api/records/${encodeURIComponent(record.id)}/reject`,
-          { method: 'POST', body: { reason: values.reason } });
+          { method: 'POST', body: { versionNo: record.versionNo, reason: values.reason } });
       },
     });
     if (result) UI.toast(`已退回 ${record.recordNo}`, 'warn');

@@ -112,7 +112,7 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(data["measurements"][0]["needsReview"])
         self.assertIn("low_confidence", _anomalies(data["measurements"][0]))
         with self.assertRaises(ConflictError): service.submit_record(self.db, actor=self.op, record_id=rid)
-        fixed = review.edit_measurements(self.db, actor=self.op, record_id=rid, expected_version=1,
+        fixed = review.edit_measurements(self.db, actor=self.op, record_id=rid, expected_version=2,
             edits=[{"seq": i, **({"measuredAt": "2026-11-10T02:00:10.000Z"} if i == 1 else {})}
                    for i in range(1, 10)], reason="逐项核对录像与屏幕")
         self.assertFalse(any(m["needsReview"] for m in fixed["measurements"]))
@@ -189,7 +189,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_pending_edit_requires_resubmission(self):
         data = self.create(); rid = data["record"]["id"]; self.conditions(rid)
         service.submit_record(self.db, actor=self.op, record_id=rid)
-        fixed = review.edit_measurements(self.db, actor=self.op, record_id=rid, expected_version=2,
+        fixed = review.edit_measurements(self.db, actor=self.op, record_id=rid, expected_version=3,
             edits=[{"seq": 1, "rawDisplayValue": "200.0002"}], reason="提交后核对录像修正")
         self.assertEqual(fixed["record"]["status"], "draft")
         self.assertIsNone(fixed["record"]["reviewer"]["id"])
@@ -416,7 +416,7 @@ class AcceptanceTests(unittest.TestCase):
         self.conditions(rid)
         with self.assertRaises(ConflictError):
             service.submit_record(self.db, actor=self.op, record_id=rid)
-        review.edit_measurements(self.db, actor=self.op, record_id=rid, expected_version=1,
+        review.edit_measurements(self.db, actor=self.op, record_id=rid, expected_version=2,
             edits=[{"seq": i, "candidateId": c["candidate_id"], "rawDisplayValue": c["display_value"],
                     "rawDisplayUnit": "g", "videoOffsetSec": i * 10}
                    for i, c in enumerate(candidates, 1) if i not in (4, 5, 6)], reason="对照录像补齐缺测项")

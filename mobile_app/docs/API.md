@@ -64,7 +64,7 @@ user 对象：`{"id":"u1","name":"程佳伟","roles":["operator"],"permissions":
 
 status 为 queued / processing / completed / failed。stage 为 queued / preprocessing / recognizing / evaluating / saving / completed / failed。progress_percent 为 0～100 或 null，未知时手机显示阶段和不确定进度。error 为 `{code,message,retryable}` 或 null。手机上传已确认开始时间，完成后可通过 record_id 查询记录。网页来源任务若 needs_start_time=true，手机提示在网页补时间。前台每 3 秒查询，终态或进入后台时停止轮询。
 
-## 只读记录
+## 记录查询与核对
 
 `GET /records` 支持 page、page_size、balance_id、date_from、date_to、record_status、overall_result。日期为 YYYY-MM-DD。响应项包括 record_id、record_no、balance_name、verified_on、record_status、overall_result、version_no、updated_at，默认包含授权草稿。
 
@@ -99,4 +99,17 @@ status 为 queued / processing / completed / failed。stage 为 queued / preproc
 
 record_status 为 draft / pending_review / returned / confirmed。item_result、overall_result 为 pass / fail / null。daily_release_status 为 usable / unusable / null。清洁及水平为 ok / abnormal / null，内外校为 pass / fail / na / null。手机优先显示 normalized_value_g_display，保留后端显示精度。复核人员、时间和意见使用 reviewer、reviewed_at、review_comment。判定、复核锁定和版本更正由电脑执行。
 
-手机无测量修改、提交复核、复核确认 API 调用。已确认记录只读，受控更正由网页与后端保留原版本、修改人、时间及原因。上传自手机和网页的视频应进入同一任务、记录及审计体系。
+详情的 `review_actions` 列出当前用户可用的操作。旧服务缺少此字段，App 仅查询。
+`video_url` 指向同一电脑服务的原视频，使用 Bearer 登录凭证，支持 HTTP Range。
+校验人员只可核对自己的草稿、退回记录或待复核记录。已确认记录走网页的受控更正。
+
+以下接口均为 JSON 请求，带当前详情的整数 `version_no`，成功返回更新后的完整详情。版本冲突返回 409。
+
+| 接口 | 请求字段 |
+|---|---|
+| PATCH /records/{id}/measurements | `reason` 和 `measurements` 列表。每条传 `seq`，取 `review_seq` 或缺测槽位的 `measurement_seq`。修改时带 `rawDisplayValue`、`rawDisplayUnit`、`videoOffsetSec`，可选 `candidateId`。有视频起点时传 `measuredAt: null`，由电脑推算时间。 |
+| PATCH /records/{id}/conditions | 四项使用前检查，以及异常时必填的 `abnormal_note`。 |
+| POST /records/{id}/operator-verification | `operator_id` 和 `reason`。只接受详情返回的本人工号对应账号。 |
+| POST /records/{id}/submit | 传当前版本。服务检查九次测量、使用前条件和人员核验，送往网页复核。 |
+
+修改待复核记录会撤回草稿。再次提交后，复核人员按最新版本在网页确认。
