@@ -140,6 +140,22 @@
       onClick: () => openEvidence(record, measurements),
     }));
     box.append(row);
+    const evidence = record.recognitionEvidence || {};
+    if (evidence.visual_weighings?.length) {
+      box.append(UI.el('p', 'card-note', `保留 ${evidence.visual_weighings.length} 组屏显分段证据供核对。`));
+    }
+    const video = box.querySelector('video');
+    (evidence.screen_reviews || []).forEach(item => {
+      const notice = UI.el('div', 'notice is-warn');
+      notice.append(UI.el('p', null,
+        `语音为 ${item.standard_value_g} g（第 ${item.measurement_index} 次），屏显为 ${item.display_value} ${item.display_unit || '单位待核对'}。请回看原录像。`));
+      if (video && Number.isFinite(item.display_reading_timestamp)) {
+        notice.append(UI.button('定位屏显证据', { small: true, onClick: () => {
+          video.currentTime = item.display_reading_timestamp;
+        } }));
+      }
+      box.append(notice);
+    });
     return box;
   }
 

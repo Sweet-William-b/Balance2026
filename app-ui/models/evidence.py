@@ -83,13 +83,26 @@ def revisions(db, record_id):
 
 
 def pdfs(db, record_id):
-    return db.query("SELECT id, version_no, size_bytes, sha256, created_at FROM file_object WHERE verification_id = ? AND kind = 'pdf' ORDER BY created_at",
+    return db.query("SELECT id, version_no, size_bytes, sha256, created_at FROM file_object WHERE verification_id = ? AND kind = 'pdf' AND version_no IS NOT NULL ORDER BY created_at",
                     (record_id,))
 
 
-def attach_pdf(db, file_id, record_id, version, path, size, digest):
-    db.execute("INSERT INTO file_object (id, kind, abs_path, rel_path, size_bytes, sha256, mime, verification_id, created_at, version_no) VALUES (?,?,?,?,?,?,?,?,?,?)",
-               (file_id, "pdf", str(path), f"files/pdf/{path.name}", size, digest, "application/pdf", record_id, now_iso(), version))
+def attach_pdf(db, file_id, record_id, version, path, size, digest, *, notes=None):
+    db.execute("INSERT INTO file_object (id, kind, abs_path, rel_path, size_bytes, sha256, mime, verification_id, created_at, version_no, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               (file_id, "pdf", str(path), f"files/pdf/{path.name}", size, digest, "application/pdf", record_id, now_iso(), version, notes))
+
+
+def pdf_history(db, *, limit, offset):
+    return db.query(
+        "SELECT f.id, f.version_no, f.created_at, f.notes, v.record_no, v.verified_on, "
+        "b.serial_no AS balance_serial, u.display_name AS operator_name "
+        "FROM file_object f JOIN verification v ON v.id = f.verification_id "
+        "LEFT JOIN balance b ON b.id = v.balance_id LEFT JOIN user_account u ON u.id = v.operator_id "
+        "WHERE f.kind = 'pdf' ORDER BY f.created_at DESC, f.rowid DESC LIMIT ? OFFSET ?", (limit, offset))
+
+
+def pdf_history_count(db):
+    return int(db.scalar("SELECT COUNT(*) FROM file_object WHERE kind = 'pdf' AND verification_id IS NOT NULL"))
 
 
 def pdf_file(db, file_id):

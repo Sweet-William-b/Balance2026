@@ -10,11 +10,18 @@
   const UI = window.UI;
   const Review = window.Review;
 
-  function openPrint(recordId) {
-    const win = window.open(
-      `/print/records/${encodeURIComponent(recordId)}`, '_blank');
-    if (!win) {
-      UI.toast('浏览器拦截了打印窗口，请允许弹出窗口后重试。', 'warn');
+  async function exportSingleDay(recordId, button, onSaved) {
+    button.disabled = true;
+    button.textContent = '正在生成 PDF…';
+    try {
+      await UI.exportPdf('single', [recordId]);
+      UI.toast('单日 PDF 已生成并归档', 'info');
+      await onSaved();
+    } catch (err) {
+      UI.toast(`导出失败：${err.message}`, 'error');
+    } finally {
+      button.disabled = false;
+      button.textContent = '导出单日记录';
     }
   }
 
@@ -259,7 +266,7 @@
       if (resubmit) global.Balance.refreshReturnedRecords();
       await load(root, recordId);
     } catch (err) {
-      UI.toast(`提交失败：${err.message}`, 'error');
+      await UI.dialog({ title: '提交复核失败', hint: err.message });
     }
   }
 
@@ -303,6 +310,16 @@
       && !measurements.some(m => m.needsReview)
       && Boolean(record.overallResult);
     const actions = UI.el('div', 'actions');
+    if (role === 'reviewer') {
+      actions.append(UI.button('返回列表', { onClick: () => {
+        if (currentUserId && history.state?.returnToAllRecords === currentUserId) {
+          history.back();
+        } else {
+          history.replaceState(null, '', '#/review/all');
+          global.Balance.navigate('review.all');
+        }
+      } }));
+    }
     if (isOwner && role === 'operator') {
       actions.append(UI.button(record.status === 'confirmed' ? '申请测量更正' : '核对 / 修正测量', {
         onClick: () => global.MeasurementEditor.open(data, () => load(root, recordId)),
@@ -317,7 +334,7 @@
       actions.append(
         UI.button('导出单日记录', {
           variant: 'btn-primary',
-          onClick: () => openPrint(recordId),
+          onClick: event => exportSingleDay(recordId, event.currentTarget, () => load(root, recordId)),
         }),
       );
     }

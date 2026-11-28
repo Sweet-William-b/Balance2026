@@ -88,7 +88,6 @@
       { label: '内部校正' },
       { label: '砝码套装' },
       { label: '量程' },
-      { label: '固定使用' },
       { label: '状态' },
       { label: '操作' },
     ]);
@@ -117,12 +116,6 @@
           });
       }
       tr.append(ranges);
-
-      tr.append(UI.cell(
-        (balance.usedNominals || []).length
-          ? balance.usedNominals.map((value) => `${num(value, 3)} g`).join(' / ')
-          : '未设置',
-        'subtle'));
 
       const status = UI.el('td');
       status.append(UI.badge(
@@ -178,7 +171,6 @@
       divisionMg: parsePositive(values.r1Div, '量程 1 的分度值 d'),
       tolerancePct: parsePositive(values.r1Tol, '量程 1 的容差', 0.05),
       weightSetId: values.r1WeightSetId || '',
-      usedNominals: parseUsedNominals(values.r1UsedText),
     };
 
     if (rangeType === 'dual') {
@@ -188,24 +180,11 @@
         divisionMg: parsePositive(values.r2Div, '量程 2 的分度值 d'),
         tolerancePct: parsePositive(values.r2Tol, '量程 2 的容差', 0.05),
         weightSetId: values.r2WeightSetId || '',
-        usedNominals: parseUsedNominals(values.r2UsedText),
       }];
     }
 
     if (hasSecond) throw new Error('单量程天平只需填写第一组量程');
     return [first];
-  }
-
-  function parseUsedNominals(text) {
-    const raw = String(text || '').trim();
-    if (!raw) return [];
-    return raw.split(/[\s,，、]+/).filter(Boolean).map((part) => {
-      const value = Number(String(part).replace(/g$/i, ''));
-      if (!Number.isFinite(value) || value <= 0) {
-        throw new Error(`固定使用的砝码标称值不合法：${part}`);
-      }
-      return value;
-    });
   }
 
   function weightSetOptions(state) {
@@ -274,12 +253,7 @@
         type: 'select',
         value: editing ? (balance.defaultWeightSetId || '') : '',
         options: weightSetOptions(state),
-        hint: '套装可多台天平共用；这里绑定的是整盒，不是三个',
-      },
-      {
-        name: 'usedNominalsText', label: '固定使用的三个 (g)',
-        value: editing ? (balance.usedNominals || []).join(', ') : '',
-        hint: '从整盒里选三个，例：200, 50, 10；可稍后补',
+        hint: '校验时可用套装内任意三个符合适用量程的不同砝码',
       },
       {
         name: 'templateId', label: '记录模板', type: 'select',
@@ -323,12 +297,6 @@
         hint: '可不同于整盒默认套装；留空继承默认',
       },
       {
-        name: 'r1UsedText', label: '量程 1 · 固定三个 (g)',
-        value: ranges[0] ? (ranges[0].usedWeights || [])
-          .map((item) => num(item.nominalG, 3)).join(', ') : '',
-        hint: '从该量程套装中选三个；留空继承天平级设置',
-      },
-      {
         name: 'r2Max', label: '量程 2 · Max (g)', type: 'number',
         step: 'any',
         value: ranges[1] ? ranges[1].maxValueG : '',
@@ -350,19 +318,12 @@
         options: weightSetOptions(state),
         hint: '双量程可使用不同套装',
       },
-      {
-        name: 'r2UsedText', label: '量程 2 · 固定三个 (g)',
-        value: ranges[1] ? (ranges[1].usedWeights || [])
-          .map((item) => num(item.nominalG, 3)).join(', ') : '',
-        hint: '双量程第二组固定砝码',
-      },
     ];
 
     try {
       await UI.modal({
         title: editing ? `编辑天平 ${balance.serialNo}` : '新增天平',
-        hint: '天平编号不可改；砝码唯一号绑定整盒，固定使用的三个只是整盒中的三个；'
-            + '修改后只影响新记录。',
+        hint: '砝码套装配置适用于新建校验记录。',
         submitText: editing ? '保存' : '创建',
         fields,
         onSubmit: async (values) => {
@@ -373,7 +334,6 @@
             stabilityMarker: values.stabilityMarker,
             defaultWeightSetId: values.defaultWeightSetId,
             templateId: values.templateId,
-            usedNominals: parseUsedNominals(values.usedNominalsText),
             model: values.model,
             department: values.department,
             rangeType: values.rangeType,

@@ -168,35 +168,58 @@ def _resolve_weight_set(db: SQLiteDatabase, weight_set_id: str | None,
     return weight_set
 
 
-def _choose_range(ranges: list[dict], largest_nominal: Decimal) -> dict:
+def _choose_range(ranges: list[dict], largest_nominal: Decimal, balance_no: str) -> dict:
     if not ranges:
-        raise ValidationError("该天平没有配置量程，无法判定；请先维护天平清单")
+        raise ValidationError(f"天平 {balance_no} 没有配置量程，无法生成记录。")
     eligible = [r for r in ranges
                 if Decimal(str(r["max_value_g"])) >= largest_nominal]
     if eligible:
         return eligible[0]
-    raise ValidationError("砝码超过天平最大量程，不能生成合格记录；请核对天平及砝码组合")
+    maximum = max(Decimal(str(item["max_value_g"])) for item in ranges)
+    raise ValidationError(
+        f"识别到天平 {balance_no}，台账最大量程为 {maximum:g} g，"
+        f"本次最大标称砝码为 {largest_nominal:g} g，超过量程，未生成记录。")
 
 
-def _partial_draft_weights(db, balance_id, ranges, weight_set_id, nominals, observed):
-    """只从适用量程的已配置砝码中补全待测槽位。"""
-    available = {_decimal(n, "标准值") for n in nominals}
-    legacy = balance_model.used_weights_of(db, balance_id)
+def _partial_draft_weights(db, ranges, weight_set_id, default_set_id, observed, candidates):
+    """只在本次证据和适用套装能确定三个砝码时补全待测槽位。"""
     matches = {}
+    ambiguous = False
     for range_row in ranges:
-        if range_row.get("weight_set_id") not in (None, weight_set_id):
+        if weight_set_id and range_row.get("weight_set_id") not in (None, weight_set_id):
             continue
-        configured = balance_model.range_used_weights_of(db, range_row["id"]) or legacy
-        weights = {_decimal(w["nominal_g"], "标准值") for w in configured} if configured else available
-        if len(weights) != GROUPS_REQUIRED or not observed <= weights <= available:
+        set_id = range_row.get("weight_set_id") or weight_set_id or default_set_id
+        weight_set = weights_model.find_by_id(db, set_id) if set_id else None
+        if not weight_set or weight_set["status"] != "active":
             continue
-        if max(weights) <= _decimal(range_row["max_value_g"], "量程"):
-            matches.setdefault(tuple(sorted(weights, reverse=True)), range_row)
+        maximum = _decimal(range_row["max_value_g"], "量程")
+        available = {_decimal(w["nominal_g"], "标准值") for w in weights_model.items_of(db, set_id)
+                     if Decimal(str(w["nominal_g"])) <= maximum}
+        if len(available) < GROUPS_REQUIRED or not observed <= available:
+            continue
+        weights = set(observed)
+        if len(weights) < GROUPS_REQUIRED:
+            for candidate in candidates:
+                value = _visual_candidate_value(candidate)
+                if value is None:
+                    continue
+                compatible = [n for n in available if abs(value - n) <= n * VISUAL_PREFILL_MAX_RELATIVE_DIFFERENCE]
+                if len(compatible) == 1:
+                    weights.add(compatible[0])
+        if len(weights) > GROUPS_REQUIRED:
+            continue
+        if len(available) == GROUPS_REQUIRED:
+            weights = available
+        if len(weights) == GROUPS_REQUIRED:
+            matches.setdefault((tuple(sorted(weights, reverse=True)), set_id), range_row)
+        else:
+            ambiguous = True
+    if ambiguous or len(matches) > 1:
+        raise ValidationError("未能从识别结果唯一确定本次使用的三个砝码，请核对录像中的标称值和砝码套装")
     if not matches:
-        raise ValidationError("部分识别结果无法匹配天平台账的三组砝码，请核对量程和套装配置")
-    if len(matches) > 1:
-        raise ValidationError("部分识别结果匹配多套量程砝码，无法确定本次组合")
-    return next(iter(matches.items()))
+        raise ValidationError("识别结果无法匹配适用量程和砝码套装，请核对天平台账")
+    (weights, set_id), range_row = next(iter(matches.items()))
+    return weights, range_row, set_id
 
 
 def _measurement_row(item: dict, *, seq: int, group_index: int,
@@ -222,7 +245,6 @@ def _normalise_measurements(
     result: dict,
     *,
     allow_incomplete: bool = False,
-    nominals: list | None = None,
 ) -> list[dict]:
     """把 result.json 的 measurements 整理成待入库记录。
 
@@ -266,10 +288,7 @@ def _normalise_measurements(
         by_nominal[key]["items"].append(item)
 
     if allow_incomplete:
-        order = {_nominal_key(value): index
-                 for index, value in enumerate(nominals or [], start=1)}
-        ordered = sorted(by_nominal.values(),
-                         key=lambda group: order.get(_nominal_key(group["nominal"]), 999))
+        ordered = sorted(by_nominal.values(), key=lambda group: group["nominal"], reverse=True)
         rows: list[dict] = []
         seq = 0
         for group_index, group in enumerate(ordered, start=1):
@@ -366,8 +385,6 @@ def create_from_run(
         raise ForbiddenError("请先登录")
 
     balance = _resolve_balance(db, result, balance_id)
-    weight_set = _resolve_weight_set(
-        db, weight_set_id, default_set_id=balance.get("default_weight_set_id"))
     department = department or balance.get("department")
     template_snapshot = template_service.snapshot_for_balance(db, balance["id"])
     if operator_identity_status is None:
@@ -375,14 +392,7 @@ def create_from_run(
     if video_operator_no is None:
         video_operator_no = result.get("video_operator_no")
 
-    weight_items = weights_model.items_of(db, weight_set["id"])
-    nominals = [item["nominal_g"] for item in weight_items]
-    if allow_incomplete and len(nominals) < GROUPS_REQUIRED:
-        raise ValidationError(
-            f"砝码套装至少要有 {GROUPS_REQUIRED} 个标称值，当前 {len(nominals)} 个")
-
-    rows = _normalise_measurements(
-        result, allow_incomplete=allow_incomplete, nominals=nominals)
+    rows = _normalise_measurements(result, allow_incomplete=allow_incomplete)
 
     used: list[Decimal] = []
     used_keys: set[str] = set()
@@ -394,10 +404,15 @@ def create_from_run(
 
     ranges = balance_model.ranges_of(db, balance["id"])
     selected_range = None
-    if allow_incomplete and len(used) < GROUPS_REQUIRED and (rows or result.get("visual_candidates")):
-        configured_weights, selected_range = _partial_draft_weights(
-            db, balance["id"], ranges, weight_set["id"], nominals, set(used))
-        used = list(configured_weights)
+    candidates = result.get("visual_candidates") or []
+    if allow_incomplete and len(used) < GROUPS_REQUIRED and (rows or candidates):
+        observed = set(used)
+        observed.update(_decimal(item["standard_value_g"], "标准值")
+                        for item in result.get("measurements") or []
+                        if item.get("standard_value_g") is not None)
+        weights, selected_range, weight_set_id = _partial_draft_weights(
+            db, ranges, weight_set_id, balance.get("default_weight_set_id"), observed, candidates)
+        used = list(weights)
         used_keys = {_nominal_key(n) for n in used}
         positions = {nominal: index for index, nominal in enumerate(used, 1)}
         for row in rows:
@@ -405,13 +420,20 @@ def create_from_run(
             row["seq"] = (row["group_index"] - 1) * REPEATS_REQUIRED + row["repeat_index"]
     if not rows and not used:
         raise ValidationError(
-            "视频里没有识别到任何标准砝码示值，无法生成九次记录")
+            "视频中没有可用的称量读数或稳定屏显候选，未生成草稿。")
     if len(used) != GROUPS_REQUIRED:
         raise ValidationError(
             f"一次校验必须识别到 {GROUPS_REQUIRED} 个不同的标准砝码组，"
             f"实际 {len(used)} 组")
+    if selected_range is None:
+        selected_range = _choose_range(ranges, max(used), balance["serial_no"])
+    weight_set = _resolve_weight_set(
+        db, weight_set_id, default_set_id=selected_range.get("weight_set_id") or balance.get("default_weight_set_id"))
+    nominals = [item["nominal_g"] for item in weights_model.items_of(db, weight_set["id"])]
     if not used_keys.issubset({_nominal_key(n) for n in nominals}):
-        raise ValidationError("实际砝码不属于选定套装，请核对砝码组合")
+        missing = used_keys - {_nominal_key(n) for n in nominals}
+        weights = "、".join(f"{value} g" for value in sorted(missing, key=Decimal, reverse=True))
+        raise ValidationError(f"识别到的 {weights} 不在天平 {balance['serial_no']} 的砝码套装 {weight_set['set_no']} 中，未生成记录。")
 
     if allow_incomplete:
         for row in rows:
@@ -428,12 +450,6 @@ def create_from_run(
             raise ValidationError(
                 f"每组砝码必须连续测量 {REPEATS_REQUIRED} 次")
 
-    if selected_range is None:
-        selected_range = _choose_range(ranges, max(used))
-    configured = balance_model.range_used_weights_of(db, selected_range["id"])
-    configured = configured or balance_model.used_weights_of(db, balance["id"])
-    if configured and {_nominal_key(w["nominal_g"]) for w in configured} != used_keys:
-        raise ValidationError("实际砝码组合与天平配置不匹配")
     if selected_range.get("weight_set_id") and selected_range["weight_set_id"] != weight_set["id"]:
         raise ValidationError("砝码套装与适用量程配置不匹配")
     tolerance_pct = selected_range.get("tolerance_pct")
@@ -552,15 +568,25 @@ def create_from_run(
             for item in result.get("measurements") or []
             if item.get("status") == "matched"
         ]
+        recognition = {
+            "recognition_mode": result.get("recognition_mode"),
+            "warnings": result.get("warnings") or [],
+            "unconfirmed_tail": result.get("unconfirmed_tail"),
+        }
+        if result.get("visual_weighings"):
+            recognition["visual_weighings"] = result["visual_weighings"]
+        screen_reviews = [
+            {**item["screen_review"], "standard_value_g": item.get("standard_value_g"),
+             "measurement_index": item.get("measurement_index")}
+            for item in result.get("measurements") or [] if item.get("screen_review")
+        ]
+        if screen_reviews:
+            recognition["screen_reviews"] = screen_reviews
         evidence.set_context(db, verification_id, {
             "balance": balance, "weightSet": weight_set,
             "operator": {"id": actor["id"], "name": actor.get("display_name") or actor.get("name") or actor.get("login_name")},
             "department": department,
-            "recognition": {
-                "recognition_mode": result.get("recognition_mode"),
-                "warnings": result.get("warnings") or [],
-                "unconfirmed_tail": result.get("unconfirmed_tail"),
-            },
+            "recognition": recognition,
             "measurementObservations": {"range_evidence": range_evidence,
                                         "frame_evidence": frame_evidence,
                                         "stability_marker": balance.get("stability_marker")},
@@ -1507,6 +1533,15 @@ def correction_detail(db, *, actor, correction_id):
     }
 
 
+def _visual_candidate_value(candidate):
+    unit = candidate.get("display_unit")
+    display = str(candidate.get("display_value", ""))
+    if unit not in ("g", "mg") or len(display) > 32 or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", display):
+        return None
+    value = Decimal(display)
+    return value / 1000 if unit == "mg" else value
+
+
 def _visual_prefill(record, candidates, weights, measurements):
     """按冻结砝码预填草稿视图，待人工保存时再生成测量明细。"""
     if record["status"] not in ("draft", "rejected") or len(weights) != 3:
@@ -1519,17 +1554,12 @@ def _visual_prefill(record, candidates, weights, measurements):
                        for item in measurements}
     valid = []
     for candidate in candidates:
-        if candidate.get("display_unit") not in ("g", "mg") or not candidate.get("candidate_id"):
-            continue
-        display = str(candidate.get("display_value", ""))
-        if len(display) > 32 or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", display):
+        value = _visual_candidate_value(candidate)
+        if value is None or not candidate.get("candidate_id"):
             continue
         try:
-            value = Decimal(str(candidate.get("display_value")))
             offset = Decimal(str(candidate.get("display_reading_timestamp")))
-            if candidate["display_unit"] == "mg":
-                value /= 1000
-            if not value.is_finite() or not offset.is_finite() or not 0 <= offset <= 86400:
+            if not offset.is_finite() or not 0 <= offset <= 86400:
                 continue
         except (InvalidOperation, ValueError, TypeError):
             continue

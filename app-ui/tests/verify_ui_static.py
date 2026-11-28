@@ -180,7 +180,8 @@ check("切页/退出时停止媒体播放",
       and "querySelectorAll('video, audio')" in app_js)
 check("单日导出按钮只给复核人员已确认记录",
       "role === 'reviewer' && record.status === 'confirmed'" in detail_js
-      and "openPrint(recordId)" in detail_js
+      and "exportSingleDay(recordId" in detail_js
+      and "UI.exportPdf('single', [recordId])" in detail_js
       and "打印 / 保存 PDF" not in detail_js)
 check("复核界面显示检验人员备注",
       "检验人员备注" in (UI / "pages" / "review-pending.js").read_text(
@@ -195,10 +196,10 @@ check("选择新视频会重置上一次识别结果",
       and "renderResult(null)" in app_js)
 
 balance_js = (UI / "pages" / "config-balance.js").read_text(encoding="utf-8")
-check("天平清单字段覆盖设备号/内部校正/整盒套装/固定三点",
+check("天平清单字段覆盖设备号、内部校正和砝码套装",
       all(token in balance_js for token in
           ("deviceSerial", "internalCalibrationMethod",
-           "defaultWeightSetId", "usedNominalsText")))
+           "defaultWeightSetId")) and "usedNominalsText" not in balance_js)
 
 section("⑤ 服务端每个受保护接口都声明了权限")
 

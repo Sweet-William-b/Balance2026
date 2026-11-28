@@ -142,7 +142,7 @@
     const record = data.record;
     if (record.status !== 'confirmed' && !(record.pdfs || []).length && !(record.revisions || []).length) return null;
     const card = UI.card('正式 PDF 归档与历史版本');
-    card.append(UI.el('p', 'card-note', '请上传从本记录打印页另存的 PDF，系统会核对内容和版本。'));
+    card.append(UI.el('p', 'card-note', '单日 PDF 直接下载并归档，也可上传从本记录打印页另存的 PDF，系统会核对内容和版本。'));
     if (global.Balance.getSession().role === 'reviewer' && record.status === 'confirmed') {
       const input = UI.el('input'); input.type = 'file'; input.accept = 'application/pdf,.pdf'; input.setAttribute('aria-label', '选择正式 PDF');
       const status = UI.el('p', 'card-note');
@@ -172,9 +172,7 @@
     (record.pdfs || []).forEach(file => card.append(UI.button(`下载 v${file.version_no} PDF · ${file.sha256.slice(0, 12)}`, { onClick: async () => {
       try {
         const result = await UI.api(`/api/pdfs/${encodeURIComponent(file.id)}`);
-        const bytes = Uint8Array.from(atob(result.dataBase64), c => c.charCodeAt(0));
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-        const link = document.createElement('a'); link.href = url; link.download = result.filename; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+        UI.savePdf(result);
       } catch (err) { UI.toast(err.message, 'error'); }
     } })));
     (record.revisions || []).forEach(revision => card.append(UI.button(`查看正式 v${revision.versionNo}`, { onClick: async () => {

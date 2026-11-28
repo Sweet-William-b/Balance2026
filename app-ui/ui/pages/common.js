@@ -218,6 +218,23 @@
     return el('p', 'empty', text);
   }
 
+  function savePdf(result) {
+    const bytes = Uint8Array.from(atob(result.dataBase64), char => char.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const link = el('a');
+    link.href = url;
+    link.download = result.filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  async function exportPdf(kind, recordIds) {
+    const file = await api('/api/pdf-exports', { method: 'POST', body: { kind, recordIds } });
+    savePdf(file);
+  }
+
   function kvGrid(items) {
     const grid = el('dl', 'kv-grid');
     items.forEach(([key, value]) => {
@@ -429,7 +446,7 @@
   global.UI = {
     el, clear, api, toast, pageHead, card, button, badge, cell,
     fmtDateTime, fmtDate, fmtClock, fmtBytes, fmtNumber,
-    table, empty, kvGrid, filterSelect, filterInput, disclosure,
+    table, empty, savePdf, exportPdf, kvGrid, filterSelect, filterInput, disclosure,
     modal, dialog, confirmAction, pager,
     ROLE_LABELS, ACTION_LABELS, RESULT_LABELS,
   };

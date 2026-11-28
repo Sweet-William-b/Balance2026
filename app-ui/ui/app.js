@@ -140,6 +140,7 @@ const TASK_ERROR_LABEL = {
   RECORD_READ_FAILED: '记录读取失败',
   VIDEO_NOT_FOUND: '视频文件不存在',
   SERVICE_RESTARTED: '服务重启导致任务中断',
+  TASK_START_FAILED: '无法启动识别',
   TASK_ERROR: '任务异常',
   POLL_LOST: '无法获取任务进度',
   OPERATOR_MISMATCH: '人员编号不一致',
@@ -401,13 +402,19 @@ function goTo(key) {
 }
 
 /** 打开某条记录详情：检测人员走工作台路径，复核人员走复核路径。 */
-function openRecord(recordId, { correct = false } = {}) {
+function openRecord(recordId, { correct = false, returnToList = false } = {}) {
   if (!recordId) return;
   const base = SESSION.role === 'operator'
     ? '#/workbench/records/'
     : '#/review/records/';
   const route = base + encodeURIComponent(recordId);
-  location.hash = correct ? `${route}?correct=1` : route;
+  const target = correct ? `${route}?correct=1` : route;
+  if (returnToList && currentPageKey === 'review.all') {
+    history.pushState({ returnToAllRecords: SESSION.user?.id }, '', target);
+    navigate('review.record', recordId, { correct });
+  } else {
+    location.hash = target;
+  }
 }
 
 let returnedRequest = 0;
@@ -676,33 +683,31 @@ function showTaskError(code, message, taskId) {
   el.taskError.classList.remove('is-hidden');
 }
 
-/**
- * 识别失败用弹窗提示，不把子进程日志铺在页面上。
- * 详细错误仍保留在任务队列，供管理员排查。
- */
-function showTaskFailure(code, taskId) {
-  if (STATE.failedPopupTask === taskId) return;
-  STATE.failedPopupTask = taskId;
+function showTaskFailure(code, taskId, message) {
+  if (taskId && STATE.failedPopupTask === taskId) return;
+  if (taskId) STATE.failedPopupTask = taskId;
+  const title = TASK_ERROR_LABEL[code] || '识别未完成';
+  const reason = message || '未能完成任务。请检查视频后重试。';
+  showTaskError(code, reason, taskId);
 
   const content = document.createElement('div');
   content.className = 'task-failure-dialog';
   const main = document.createElement('p');
-  main.textContent = code === 'OPERATOR_MISMATCH'
-    ? '视频开头识别到的人员编号与当前登录人员不一致，识别已中止。'
-    : `识别没有完成（${TASK_ERROR_LABEL[code] || '任务失败'}）。`;
+  main.textContent = reason;
   const hint = document.createElement('p');
   hint.className = 'card-note';
   hint.textContent = code === 'OPERATOR_MISMATCH'
     ? '请确认登录人员和视频中的人员编号，重新选择视频后再开始识别。'
-    : '请检查视频文件、天平台账和人员配置，重新选择视频后再开始识别。';
+    : code === 'RECORD_CREATE_FAILED'
+      ? '请按上述原因核对录像或请复核人员检查台账，处理后再建档。'
+      : '请按上述原因处理。若问题持续，可将任务号告知管理员。';
   content.append(main, hint);
-  if (code === 'OPERATOR_MISMATCH') {
+  if (taskId) {
     const note = document.createElement('p');
     note.className = 'task-failure-note';
-    note.textContent = '详细日志可在管理员的任务队列中查看。';
+    note.textContent = `任务号：${taskId}`;
     content.append(note);
   }
-  const title = code === 'OPERATOR_MISMATCH' ? '人员编号不一致' : '识别未完成';
   try {
     if (window.UI && typeof window.UI.dialog === 'function') {
       const popup = window.UI.dialog({ title, content });
@@ -1318,7 +1323,7 @@ async function askTaskConfig() {
       videoStartTime: null,
     };
   } catch (err) {
-    showNotice(`无法开始识别：${err.message}`);
+    showTaskFailure('TASK_START_FAILED', null, err.message);
     return null;
   }
 }
@@ -1513,7 +1518,7 @@ async function startRun() {
   } catch (err) {
     unlockAfterRun();
     setPhase(STATE.video ? 'ready' : 'idle');
-    showNotice(`无法启动识别：${err.message}`);
+    showTaskFailure('TASK_START_FAILED', null, err.message);
   }
 }
 
@@ -1558,9 +1563,8 @@ async function pollOnce() {
       stopPolling();
       unlockAfterRun();
       setPhase('failed');
-      showTaskError('POLL_LOST', `与本地服务失去联系（连续 ${STATE.pollFailures} 次）：${err.message}`,
-        STATE.taskId);
-      showNotice(`与本地服务失去联系（连续 ${STATE.pollFailures} 次）：${err.message}`);
+      showTaskFailure('POLL_LOST', STATE.taskId,
+        `连续 ${STATE.pollFailures} 次未能读取任务进度：${err.message}。连接恢复后请查看任务状态。`);
     }
   }
 }
@@ -1613,7 +1617,7 @@ function applyTask(task) {
 
 async function promptTaskStartTime(task) {
   const taskId = task.task_id || task.id;
-  const values = await window.UI.modal({
+  const recordId = await window.UI.modal({
     title: '填写视频拍摄开始时间',
     hint: '视频元数据和文件名都没有提供拍摄时间，请按录制设备的实际开始时间填写。',
     submitText: '生成记录',
@@ -1624,36 +1628,35 @@ async function promptTaskStartTime(task) {
         hint: '默认当前时间，请按实际拍摄开始时间修改。',
       },
     ],
-    onSubmit: async (fields) => fields,
+    onSubmit: async (fields) => {
+      const resp = await apiFetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/start-time`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          video_start_time: toIsoWithOffset(fields.videoStart),
+        }),
+      });
+      const payload = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(taskErrorMessage(payload, `生成记录失败（HTTP ${resp.status}）`));
+      if (!payload.record?.id) throw new Error('服务端没有返回记录');
+      return payload.record.id;
+    },
   });
-  if (!values) {
+  if (!recordId) {
     showNotice('识别已完成，填写拍摄时间后才会生成记录。', 'info');
     return;
   }
   try {
-    const resp = await apiFetch(
-      `/api/v1/tasks/${encodeURIComponent(taskId)}/start-time`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          video_start_time: toIsoWithOffset(values.videoStart),
-        }),
-      });
-    const payload = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(taskErrorMessage(payload, `HTTP ${resp.status}`));
-    }
-    const recordId = payload.record && payload.record.id;
-    if (!recordId) throw new Error('服务端没有返回记录');
     await syncTaskRecord(recordId);
     setPhase('done');
     saveTaskState();
   } catch (err) {
-    showNotice(`生成记录失败：${err.message}`);
+    showTaskFailure('RECORD_READ_FAILED', taskId, `记录已生成，但读取失败：${err.message}`);
   }
 }
 
 async function finishTask(task) {
+  const taskId = task.task_id || task.id;
   stopPolling();
   unlockAfterRun();
 
@@ -1668,7 +1671,7 @@ async function finishTask(task) {
     }
     setPhase('failed');
     const err = task.error || {};
-    showTaskFailure(err.code || 'TASK_FAILED', task.id);
+    showTaskFailure(err.code || 'TASK_FAILED', taskId, err.message);
     return;
   }
 
@@ -1679,17 +1682,14 @@ async function finishTask(task) {
       await promptTaskStartTime(task);
       return;
     }
-    showTaskError('RECORD_CREATE_FAILED', '任务完成，但没有返回关联记录。', task.id);
-    showNotice('任务完成，但没有返回关联记录。');
+    showTaskFailure('RECORD_CREATE_FAILED', taskId, '识别已完成，但服务没有返回关联记录。');
     return;
   }
   try {
     await syncTaskRecord(task.record_id);
     // 成功状态直接由识别结果卡片展示，不再额外弹一条长提示。
   } catch (err) {
-    showTaskError('RECORD_READ_FAILED', `任务完成，但读取记录失败：${err.message}`,
-      task.id);
-    showNotice(`任务完成，但读取记录失败：${err.message}`);
+    showTaskFailure('RECORD_READ_FAILED', taskId, `记录已生成，但读取失败：${err.message}`);
   }
 }
 
@@ -1729,7 +1729,10 @@ async function submitRecord() {
     return;
   }
   if (!STATE.recordReady) {
-    showNotice('识别不完整或未判定，需先在网页核对测量明细后才能提交。');
+    await window.UI.dialog({
+      title: '无法提交复核',
+      hint: '识别不完整或未判定，请先核对测量明细。',
+    });
     return;
   }
 
@@ -1766,7 +1769,7 @@ async function submitRecord() {
     toast(`记录 ${recordNo} 已提交复核`, 'info');
     showNotice(`记录 ${recordNo} 已提交复核，可在复核中心的「待复核记录」中查看。`, 'info');
   } catch (err) {
-    showNotice(`提交复核失败：${err.message}`);
+    await window.UI.dialog({ title: '提交复核失败', hint: err.message });
   } finally {
     button.textContent = '提交复核';
     updateSubmitAvailability();
