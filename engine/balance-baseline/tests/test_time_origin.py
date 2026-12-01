@@ -40,6 +40,10 @@ def test_time_origin():
     for speech in (spoken('2026年9月11日14:23'), spoken('2026年9月11日'), spoken('下午四点二十三分')):
         origin = resolve_time_origin(tagged('2026-09-10T06:23:00Z'), speech)
         assert origin['status'] == 'conflict' and absolute_datetime(origin, 47) is None
+    assert resolve_time_origin(tagged('2026-09-10T06:23:00Z'), spoken('2026年9月11日'))['opening_spoken_date'] == '2026-09-11'
+    assert resolve_time_origin(tagged('2026-09-10T06:23:00Z'), [])['opening_spoken_date'] is None
+    conflict = resolve_time_origin({}, spoken('2026年9月10日') + spoken('2026年9月11日', 15))
+    assert conflict['opening_spoken_date'] is None and conflict['opening_spoken_date_status'] == 'conflict'
     origin = resolve_time_origin(tagged('2026-09-10T06:23:00Z'), spoken('2026年9月10日14:23:05'))
     assert origin['status'] == 'resolved' and origin['source'] == 'opening_speech'
     # Word cutoff excludes a later date even if Whisper emits one long segment.
@@ -62,6 +66,23 @@ def test_time_origin():
     assert stable[0]['confirmed_datetime'] == measurements[0]['stable_confirmed_datetime']
 
 
+def test_opening_year_scope():
+    for year, text in ((2026, '2026年9月10日14:23'), (2027, '二零二七年九月十日')):
+        assert resolve_time_origin({}, spoken(text))['opening_spoken_date'] == f'{year}-09-10'
+    for text in ('2016年11月24日14:23', '二零二零年十一月二十四日', '2028年1月1日'):
+        origin = resolve_time_origin({}, spoken(text))
+        assert origin['opening_spoken_date'] is None and origin['calendar_date'] is None
+        assert origin['video_start'] is None and origin['opening_spoken_date_status'] == 'out_of_range'
+        assert 'opening_spoken_year_out_of_range' in origin['warnings']
+        assert origin['candidates'][0]['raw_text'] == text
+    origin = resolve_time_origin(tagged('2025-09-10T06:23:00Z'), spoken('2016年11月24日14:23'))
+    assert origin['source'] == 'video_metadata' and origin['calendar_date'] == '2025-09-10'
+    assert origin['opening_spoken_date_status'] == 'out_of_range'
+    origin = resolve_time_origin({}, spoken('2026年9月10日'), {'opening_allowed_years': [2027]})
+    assert origin['opening_spoken_date_status'] == 'out_of_range'
+
+
 if __name__ == '__main__':
     test_time_origin()
+    test_opening_year_scope()
     print('Time origin checks passed')

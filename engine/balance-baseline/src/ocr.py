@@ -2,7 +2,7 @@ import numpy as np
 import time
 from paddleocr import PaddleOCR
 from paddlex.inference.pipelines.components import CropByPolys
-from .reading_parser import candidates, parse_reading
+from .reading_parser import attach_unit_items, candidates, parse_reading
 from .digit_geometry import complete_numeric_polygon, decimal_retry_crops
 
 
@@ -121,12 +121,58 @@ class OCR:
                 "context_ocr": context["rec_text"], "context_confidence": float(context["rec_score"]),
                 "decimal_blob_scores": scores}
 
+    def reread_display_line(self, crop, scale, box, reading, items):
+        """Recognize the entire current numeric line and its adjacent unit without detection."""
+        x1, y1, x2, y2 = (coordinate / scale for coordinate in box)
+        height = y2-y1
+        if height < 12:
+            return None
+        left, top = max(0, int(x1-.06*height)), max(0, int(y1-.12*height))
+        right = min(crop.shape[1], int(x2+.11*height)+1)
+        bottom = min(crop.shape[0], int(y2+.12*height)+1)
+        number = crop[top:bottom, left:right]
+        if not number.size:
+            return None
+        views = [number]
+        unit_view = crop[max(0, int(y1+.3*height)):bottom, right:min(crop.shape[1], right+round(2.2*height))]
+        if unit_view.size and unit_view.shape[1] >= .35*height and not (reading and reading.get("unit")):
+            views.append(unit_view)
+        started = time.perf_counter()
+        results = list(self.engine.paddlex_pipeline.text_rec_model(views))
+        self.seconds += time.perf_counter()-started
+        self.calls += 1
+        self.recognition_calls += 1
+        result = results[0]
+        parsed = parse_reading(result["rec_text"], allow_integer=True)
+        if not parsed or result["rec_score"] < self.config["min_confidence"]:
+            return None
+        if reading and reading.get("unit") and not parsed["unit"]:
+            parsed = parse_reading(parsed["raw_ocr"], reading["unit"])
+        alternative = {**parsed, "number_bbox": list(box), "bbox": list(box), "confidence": float(result["rec_score"]),
+                       "unit_recognition_source": "display_line_current_pixels"}
+        alternative = attach_unit_items(alternative, items, self.config["unit_min_confidence"])
+        if len(results) == 2 and not alternative["unit"]:
+            unit = "".join(results[1]["rec_text"].lower().split())
+            if unit in ("mg", "g") and results[1]["rec_score"] >= self.config["unit_min_confidence"]:
+                alternative.update(parse_reading(alternative["raw_ocr"], unit))
+        return alternative
+
+    def remember_display_line(self, reading, items, timestamp, roi, scale, track_id):
+        """Keep the verified full numeric box and the current unit geometry."""
+        left, top, right, bottom = reading["number_bbox"]
+        polygon = [[left, top], [right, top], [right, bottom], [left, bottom]]
+        number = {"text": reading["display_value"], "confidence": reading["confidence"],
+                  "polygon": polygon, "screen_number": True}
+        units = [item for item in items if item["text"].strip().lower() in ("m", "g", "mg")
+                 and item["bbox"][0] >= right-.15*(bottom-top)]
+        self.remember_regions([number, *units], timestamp, roi, scale, track_id)
+
     def read_unit_regions(self, image, items, timestamp, roi, scale, track_id, geometry_shift=None):
         # Carry only geometry. Recognize the unit again from this frame, without
         # extending the existing deadline for carrying a previously read unit.
         if (track_id != self.region_track or
                 timestamp-self.unit_detected_at > self.config.get("unit_geometry_seconds", 10.0)
-                or any(item["text"].strip().lower() in ("g", "mg", "m") for item in items)):
+                or any(item["text"].strip().lower() in ("g", "mg") for item in items)):
             return items
         offset = np.asarray(roi[:2], dtype=float)
         if geometry_shift is not None:
@@ -181,13 +227,16 @@ class OCR:
                                            float(polygon[:, 0].max()), float(polygon[:, 1].max())],
                                   "polygon": polygon.tolist(), "geometry_source": "tracked_detection"})
                 self.seconds += time.perf_counter() - started
-                found = candidates(items, self.config["min_confidence"], self.config["unit_min_confidence"])
+                experimental = self.config.get("experimental_display_recovery", False)
+                found = candidates(items, self.config["min_confidence"], self.config["unit_min_confidence"],
+                                   allow_unitless_integer=experimental)
                 complete = all(complete_numeric_polygon(image, item["polygon"], self.config) is None
-                               and sum(c.isdigit() for c in (parse_reading(item["text"]) or {}).get("display_value", ""))
+                               and sum(c.isdigit() for c in (parse_reading(item["text"], allow_integer=experimental) or {}).get("display_value", ""))
                                == region.get("digits", 0)
                                for item, region in zip(items, regions) if region["numeric"])
-                if complete and any("." in c["corrected_ocr"] for c in found):
-                    items = self.read_unit_regions(image, items, timestamp, roi, scale, track_id, geometry_shift)
+                if complete and any("." in c["corrected_ocr"] or experimental for c in found):
+                    if not (experimental and allow_unitless):
+                        items = self.read_unit_regions(image, items, timestamp, roi, scale, track_id, geometry_shift)
                     return items
         items = self.read(image)
         items = self.read_unit_regions(image, items, timestamp, roi, scale, track_id)
@@ -201,7 +250,7 @@ class OCR:
         regions = []
         fresh_unit = False
         for item in items:
-            reading = parse_reading(item["text"])
+            reading = parse_reading(item["text"], allow_integer=item.get("screen_number", False))
             unit = item["text"].strip().lower() in ("g", "mg", "m")
             if not reading and not unit:
                 continue

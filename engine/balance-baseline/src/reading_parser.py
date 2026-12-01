@@ -58,9 +58,10 @@ def attach_current_unit(reading, alternative):
             "unit_recognition_source": "gray_current_unit"}
 
 
-def candidates(items, min_confidence=0.5, unit_min_confidence=0.3, allow_unitless_integer=False):
-    # OCR may split mg into adjacent m and g boxes. Keep the raw OCR separately.
+def unit_items(items, unit_min_confidence):
+    """Return explicit units, including adjacent m and g boxes from this image."""
     joined = []
+    consumed_g = set()
     for left in items:
         if left["text"].strip().lower() != "m" or left["confidence"] < unit_min_confidence:
             continue
@@ -73,7 +74,33 @@ def candidates(items, min_confidence=0.5, unit_min_confidence=0.3, allow_unitles
             if -.5*h <= b[0]-a[2] <= h and abs((a[1]+a[3]-b[1]-b[3])/2) <= h:
                 joined.append({"text": "mg", "confidence": min(left["confidence"], right["confidence"]),
                                "bbox": box_union(a, b)})
-    items = items + joined
+                consumed_g.add(id(right))
+    return [item for item in items + joined
+            if id(item) not in consumed_g and re.sub(r"\s+", "", item["text"]).lower() in ("mg", "g")
+            and item["confidence"] >= unit_min_confidence]
+
+
+def attach_unit_items(reading, items, unit_min_confidence):
+    if reading is None or reading.get("unit"):
+        return reading
+    x1, y1, x2, y2 = reading["number_bbox"]
+    width, height = x2-x1, y2-y1
+    units = []
+    for item in unit_items(items, unit_min_confidence):
+        a, b, c, d = item["bbox"]
+        unit = re.sub(r"\s+", "", item["text"]).lower()
+        if (-.15*height <= a-x2 <= min(width, 1.7*height)
+                and .25*height <= d-b <= 1.2*height
+                and abs(d-y2) <= .45*height):
+            units.append((abs(a-x2), unit, item["bbox"]))
+    if not units:
+        return reading
+    _, unit, bbox = min(units)
+    return attach_current_unit(reading, {"unit": unit, "bbox": bbox})
+
+
+def candidates(items, min_confidence=0.5, unit_min_confidence=0.3, allow_unitless_integer=False):
+    explicit_units = unit_items(items, unit_min_confidence)
     found = []
     for item in items:
         parsed = parse_reading(item["text"], allow_integer=True)
@@ -85,7 +112,7 @@ def candidates(items, min_confidence=0.5, unit_min_confidence=0.3, allow_unitles
         if not parsed["unit"]:
             x1, y1, x2, y2 = bbox
             width, height = x2 - x1, y2 - y1
-            for other in items:
+            for other in explicit_units:
                 unit = re.sub(r"\s+", "", other["text"]).lower()
                 ox1, oy1, ox2, oy2 = other["bbox"]
                 if (unit in ("g", "mg") and other["confidence"] >= unit_min_confidence

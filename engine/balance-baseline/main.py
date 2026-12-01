@@ -29,6 +29,37 @@ def progress(message):
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
 
 
+def retry_profile_reading(ocr, crop, items, config, min_height_ratio, max_left_ratio, allow_decimal_recovery=True):
+    from src.digit_geometry import lcd_decimal_position
+    from src.reading_parser import candidates
+
+    numbers = candidates(items, config["min_confidence"], config["unit_min_confidence"],
+                         allow_unitless_integer=True)
+    numbers = [r for r in numbers
+               if sum(c.isdigit() for c in r["display_value"]) >= 3
+               and r["number_bbox"][0] < crop.shape[1]*max_left_ratio
+               and r["number_bbox"][3]-r["number_bbox"][1] > crop.shape[0]*min_height_ratio]
+    if not numbers:
+        return None
+    anchor = max(numbers, key=lambda r: (r["number_bbox"][3]-r["number_bbox"][1], r["confidence"]))
+    if not anchor["display_decimal_places"] and not allow_decimal_recovery:
+        return None
+    alternative = ocr.reread_display_line(crop, 1.0, anchor["number_bbox"], anchor, items)
+    if not alternative or not alternative["unit"] or not alternative["display_decimal_places"]:
+        return None
+    earlier, later = anchor["display_value"], alternative["display_value"]
+    if (earlier.replace(".", "") != later.replace(".", "")
+            or (anchor["display_decimal_places"] and earlier != later)
+            or (anchor["unit"] and anchor["unit"] != alternative["unit"])):
+        return None
+    if not anchor["display_decimal_places"]:
+        digit_count = sum(c.isdigit() for c in earlier)
+        if lcd_decimal_position(crop, anchor["number_bbox"], digit_count) != (
+                digit_count - alternative["display_decimal_places"]):
+            return None
+    return alternative
+
+
 def global_scan_interval(video_config, identities, active, last_reading_at, timestamp, scene_changed):
     normal = 1 / video_config["global_fps"]
     identity_ready = all(identities.values()) or timestamp >= video_config.get("identity_scan_seconds", float("inf"))
@@ -50,7 +81,8 @@ def arguments():
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--config", type=Path, default=ROOT / "config/default.yaml")
+    parser.add_argument("--config", type=Path,
+                        help="Explicit config; by default CPU uses the shared production preset")
     parser.add_argument("--max-seconds", type=float, help="Short smoke test; omit for the complete video")
     parser.add_argument("--skip-asr", action="store_true", help="Visual-only diagnostic")
     parser.add_argument("--expected-operator", default=None,
@@ -91,8 +123,8 @@ def run_recognition(args, resources):
     wall_started = time.perf_counter()
     progress(f"开始处理：{args.video.name}；设备：{args.device}。正在加载识别依赖……")
     prepare_device(args.device)
-    import yaml
-    config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    from src.runtime_config import load_runtime_config
+    config = load_runtime_config(ROOT / "config", args.device, args.config)
     affinity = resources.enter_context(ExitStack())
     performance_cpu_count = 0
     if (args.device == "cpu" and config["ocr"].get("prefer_performance_cores", False)
@@ -108,10 +140,14 @@ def run_recognition(args, resources):
     load_paddleocr()
     from src.ocr import OCR
     from src.image_io import write_image
-    from src.reading_parser import candidates, parse_reading, prefer_reading, attach_current_unit
+    from src.reading_parser import (attach_current_unit, attach_unit_items, box_union,
+                                    candidates, parse_reading, prefer_reading)
     from src.display_locator import DisplayLocator, iou
-    from src.display_strategy import compact_proposal, compact_input_profile, preprocess_crop, attach_variant_unit
+    from src.digit_geometry import lcd_decimal_position
+    from src.display_strategy import (attach_variant_unit, color_display_unstable, compact_input_profile,
+                                      compact_proposal, extend_display_line, preprocess_crop)
     from src.id_recognizer import CardIdentityRecognizer
+    from src.range_units import RangeUnitEvidence, weighing_groups
     from src.stability import StabilityDetector
     from src.event_parser import parse_events
     from src.matcher import accept_audio_retries, audio_retry_indices, flag_unresolved_audio_conflicts, match_events
@@ -119,6 +155,11 @@ def run_recognition(args, resources):
 
     started = time.perf_counter()
     config["ocr"].setdefault("compact_max_short_side", 400)
+    display_recovery = config["ocr"].get("experimental_display_recovery", False)
+    profiles = None
+    if config["ocr"].get("experimental_screen_profiles", False):
+        from src.screen_profiles import ScreenProfiles
+        profiles = ScreenProfiles()
     fps, global_fps = config["video"]["sample_fps"], config["video"]["global_fps"]
     if not (0 < global_fps <= fps):
         raise ValueError("Require 0 < global_fps <= sample_fps")
@@ -140,10 +181,12 @@ def run_recognition(args, resources):
     out.mkdir(parents=True, exist_ok=True)
     for name in ("debug", "detected_rois"):
         (out / name).mkdir(exist_ok=True)
-    write_json(out / "config.json", config)
+    effective_config_path = out / "config.json"
+    write_json(effective_config_path, config)
 
     segments, asr_info, asr_seconds = [], {}, 0.0
     dense_windows = []
+    range_windows = []
     audio = None
     if (args.device == "cpu" and config["video"].get("experimental_audio_windows", False)
             and not args.skip_asr and meta["has_audio"]):
@@ -152,14 +195,19 @@ def run_recognition(args, resources):
         asr_started = time.perf_counter()
         progress("[ASR] 实验：预读原始音轨，确定密集视觉识别区间。")
         audio = extract_audio(args.video, out / "debug/audio.wav", args.max_seconds)
-        segments, asr_info = transcribe_isolated(audio, args.config, args.device, ROOT,
+        segments, asr_info = transcribe_isolated(audio, effective_config_path, args.device, ROOT,
                                                 out / "debug/asr_worker.json")
         asr_seconds = time.perf_counter() - asr_started
         early_events = parse_events(segments, config["asr"]["merge_gap_seconds"], config["asr"]["min_event_seconds"])
-        if [event["measurement_index"] for event in early_events] == [1, 2, 3] * 3:
-            dense_windows = [(max(0, event["timestamp"] - 8), min(duration, event["timestamp"] + 12))
+        if early_events:
+            before = config["video"].get("audio_ocr_before_seconds", config["matching"]["before_seconds"])
+            after = config["video"].get("audio_ocr_after_seconds", max(12, config["matching"]["after_seconds"]))
+            dense_windows = [(max(0, event["timestamp"] - before), min(duration, event["timestamp"] + after))
                              for event in early_events]
             write_json(out / "debug/experimental_ocr_windows.json", dense_windows)
+            if config["video"].get("fixed_range_triplets", False):
+                range_windows = weighing_groups(early_events, before, after)
+                write_json(out / "debug/fixed_range_windows.json", range_windows)
         if performance_cpu_count:
             performance_cpu_count = affinity.enter_context(prefer_performance_cores(config["ocr"]["cpu_threads"]))
 
@@ -186,8 +234,15 @@ def run_recognition(args, resources):
     display_modes = {}
     proposal_attempts = {}
     last_enhanced_retry = -float("inf")
+    last_line_retry = -float("inf")
+    recent_decimal = None
+    fractional_tracks = set()
     last_reading_at, global_image = -float("inf"), None
     last_probe = -float("inf")
+    range_units = RangeUnitEvidence(range_windows)
+    profile_counts = {}
+    unit_absent_skips = 0
+    last_profile_fallback = -float("inf")
     rows, global_calls, roi_calls = [], 0, 0
     timings = {}
     gray_seconds, gray_calls, write_seconds = 0.0, 0, 0.0
@@ -201,7 +256,8 @@ def run_recognition(args, resources):
               "display_value", "display_decimal_places", "value_g", "resolution_g",
               "unit_source", "stable", "stable_value_g", "stable_display_value",
               "inlier", "confidence", "ocr_variant", "reading_issue", "stability_reset_reason",
-              "datetime", "time_source", "time_precision", "time_status"]
+              "datetime", "time_source", "time_precision", "time_status", "unitless_display_value"]
+    track_gray_digits = bool(dense_windows and config["matching"].get("track_gray_unit_confirmation"))
     with (out / "debug/raw_ocr.jsonl").open("w", encoding="utf-8") as raw_file, \
             (out / "timeline.csv").open("w", encoding="utf-8-sig", newline="") as timeline:
         writer = csv.DictWriter(timeline, fieldnames=fields)
@@ -213,7 +269,23 @@ def run_recognition(args, resources):
             dense = (not dense_windows or timestamp < config["video"]["identity_scan_seconds"]
                      or any(start <= timestamp <= end for start, end in dense_windows)
                      or (expected_operator and not ids.result().get("operator_id")))
-            read_local = dense or timestamp - last_probe >= 2 - 1e-6
+            probe_interval = 4 if display_recovery else 2
+            read_local = dense or timestamp - last_probe >= probe_interval - 1e-6
+            screen_sample = profiles.sample(frame, timestamp, read_digits=read_local,
+                                            track_gray_digits=track_gray_digits) if profiles else None
+            native_lcd = screen_sample is not None and screen_sample.profile == "gray_lcd"
+            if (track_gray_digits and native_lcd and (screen_sample.unit_state == "absent"
+                    or (screen_sample.unit_state == "visible" and screen_sample.reading
+                        and screen_sample.reading["unit"]))):
+                read_local = True
+            color_lcd = screen_sample is not None and screen_sample.profile == "color_touchscreen"
+            black_lcd = screen_sample is not None and screen_sample.profile == "black_bright"
+            routed_screen = native_lcd or color_lcd or black_lcd
+            if screen_sample is not None:
+                mode_name = screen_sample.profile
+                profile_counts[mode_name] = profile_counts.get(mode_name, 0) + 1
+                debug.update(screen_profile=mode_name, screen_region=screen_sample.box,
+                             unit_visibility=screen_sample.unit_state, sign_indicator=screen_sample.sign_indicator)
             active_id = locator.active["id"] if locator.active else None
             shift = None
             if (screen_tracker is not None and active_id is not None
@@ -226,11 +298,28 @@ def run_recognition(args, resources):
                 scan_config = {**scan_config, "identity_scan_seconds": float("inf")}
             global_interval = global_scan_interval(scan_config, ids.result(), locator.active is not None,
                                                    last_reading_at, timestamp, scene_changed)
-            if shift is not None and timestamp >= scan_config["identity_scan_seconds"]:
+            identity_pending = timestamp < scan_config["identity_scan_seconds"] and not all(ids.result().values())
+            if identity_pending and any(
+                    record["frames"] == 1 and 0 < timestamp-record["first_seen"] <= 1.0
+                    for kind, values in ids.evidence.items() if not ids.result()[kind]
+                    for record in values.values()):
+                global_interval = min(global_interval, .95/fps)
+            if (shift is not None and timestamp >= scan_config["identity_scan_seconds"]
+                    and (not display_recovery or timestamp-last_reading_at <= 2/fps)):
                 global_interval = max(global_interval, scan_config["tracked_global_interval_seconds"])
+            if (display_recovery and not identity_pending and timestamp >= 6 and not scene_changed
+                    and (not expected_operator or identity_status == "matched")):
+                recent = locator.active and timestamp-last_reading_at <= 2/fps
+                global_interval = max(global_interval, 10.0 if recent or shift is not None else 3.0)
             if not dense:
-                global_interval = max(global_interval, 5.0)
-            if timestamp + 1e-6 >= last_global + global_interval:
+                global_interval = max(global_interval, 10.0 if display_recovery else 5.0)
+            if (config["video"].get("silent_tracked_global_interval_seconds") and not meta["has_audio"]
+                    and not identity_pending and not scene_changed and locator.active
+                    and timestamp-last_reading_at <= 2/fps):
+                global_interval = max(global_interval, config["video"]["silent_tracked_global_interval_seconds"])
+            global_reading = None
+            if (timestamp + 1e-6 >= last_global + global_interval
+                    and (not routed_screen or identity_pending)):
                 items = ocr.read(frame)
                 global_calls += 1
                 found = candidates(items, ocfg["min_confidence"], ocfg["unit_min_confidence"], allow_unitless_integer=True)
@@ -250,6 +339,10 @@ def run_recognition(args, resources):
                             raise SystemExit(4)
                         identity_status = "matched"
                 locator.observe(found, timestamp, frame.shape)
+                if display_recovery and locator.active:
+                    observed = locator.active["candidate"]
+                    if locator.active["last"] == timestamp and observed.get("unit"):
+                        global_reading = observed
                 debug.update(global_ocr=items, global_candidates=found)
                 last_global = timestamp
                 global_image = thumbnail
@@ -269,23 +362,124 @@ def run_recognition(args, resources):
                     roi[1] = max(0, int(bounds[1]))
                     roi[3] = min(frame.shape[0], int(bounds[3] + 1))
             track_id = locator.active["id"] if locator.active else None
+            if routed_screen:
+                track_id = -(2000000 if black_lcd else 1000000 if color_lcd else 0)-profiles.serial
+                roi = screen_sample.box
+            previous_range = range_units.key
+            range_unit = range_units.at(timestamp, track_id)
+            if range_units.key != previous_range:
+                last_unit, unit_at = None, -float("inf")
             if track_id != active_id:
                 shift = None
             if track_id != previous_track:
                 detector.reset()
                 last_unit, unit_at = None, -float("inf")
                 previous_track = track_id
+                recent_decimal = None
+                last_line_retry = -float("inf")
             if locator.active and locator.active["candidate"]["unit"] and locator.active["last"] == timestamp:
                 last_unit, unit_at = locator.active["candidate"]["unit"], timestamp
             selected, local, variant, crop = None, [], "none", None
-            if roi is not None and read_local:
+            unstable_marker = bool(screen_sample and screen_sample.unstable_marker)
+            if native_lcd and read_local:
+                last_probe = timestamp
+                if screen_sample.unit_state == "absent":
+                    unit_absent_skips += 1
+                    unstable_marker = True
+                elif screen_sample.unit_state == "visible":
+                    selected = screen_sample.reading
+                    if ((selected is None or selected["unit"] is None)
+                            and not (selected and range_unit) and timestamp-last_profile_fallback >= 1):
+                        x1, y1, x2, y2 = roi
+                        crop = frame[y1:y1+round(.69*(y2-y1)), x1:x2]
+                        mode, scale = "color", 1.0
+                        local = roi_ocr.read(crop)
+                        roi_calls += 1
+                        last_profile_fallback = timestamp
+                        options = candidates(local, ocfg["min_confidence"], ocfg["unit_min_confidence"])
+                        options = [item for item in options if item["display_decimal_places"] and item["unit"]]
+                        if selected and not selected["unit"]:
+                            agreed = [item for item in options if item["display_value"] == selected["display_value"]]
+                            if agreed:
+                                chosen = max(agreed, key=lambda item: item["confidence"])
+                                selected = {**selected, **parse_reading(selected["display_value"], chosen["unit"]),
+                                            "unit_recognition_source": "lcd_profile_local_ocr"}
+                        if selected is None and options:
+                            selected = max(options, key=lambda item: item["confidence"])
+                    if selected and selected["unit"]:
+                        if range_unit and range_unit != selected["unit"]:
+                            debug["range_unit_conflict"] = {"observed": selected["unit"], "confirmed": range_unit}
+                            selected = None
+                            unit_source = "unknown"
+                        else:
+                            unit_source = selected.get("unit_recognition_source", "ocr")
+                            range_units.observe(selected["unit"], timestamp)
+                    if selected and not selected["unit"] and range_unit:
+                        raw = selected["raw_ocr"]
+                        selected = {**selected, **parse_reading(selected["display_value"], range_unit), "raw_ocr": raw}
+                        unit_source = "confirmed_fixed_range"
+                    if selected:
+                        variant = ("lcd_segments_current_pixels" if selected is screen_sample.reading
+                                   else "lcd_profile_local_ocr")
+                if selected is None or selected["unit"] is None:
+                    unit_source = "unknown"
+            elif black_lcd and read_local:
+                last_probe = timestamp
+                unit_source = "unknown"
+                if screen_sample.unit_state == "absent":
+                    unstable_marker = True
+                    unit_absent_skips += 1
+                else:
+                    crop = screen_sample.crop
+                    mode, scale = "inverted_black_display", 1.0
+                    local = roi_ocr.read_tracked(crop, timestamp, roi, scale, track_id)
+                    roi_calls += 1
+                    options = candidates(local, ocfg["min_confidence"], ocfg["unit_min_confidence"])
+                    options = [r for r in options if r["unit"] and r["display_decimal_places"]
+                               and r["number_bbox"][0] < crop.shape[1]*.40
+                               and r["number_bbox"][3]-r["number_bbox"][1] > crop.shape[0]*.29]
+                    if not options and timestamp-last_profile_fallback >= 1:
+                        last_profile_fallback = timestamp
+                        retry = retry_profile_reading(roi_ocr, crop, local, ocfg, .29, .40)
+                        if retry is not None:
+                            options = [retry]
+                    if options:
+                        selected = max(options, key=lambda r: (r["number_bbox"][2]-r["number_bbox"][0], r["confidence"]))
+                        unit_source = "black_display_current_ocr"
+                        variant = mode
+            elif color_lcd and read_local and not unstable_marker:
+                x1, y1, x2, y2 = roi
+                crop = frame[y1:y2, x1:x2]
+                mode, scale = "color", 1.0
+                local = roi_ocr.read_tracked(crop, timestamp, roi, scale, track_id)
+                roi_calls += 1
+                last_probe = timestamp
+                options = candidates(local, ocfg["min_confidence"], ocfg["unit_min_confidence"])
+                options = [item for item in options if item["display_decimal_places"] and item["unit"]]
+                if not options:
+                    # A unit-only miss must not create scheduled gaps in an otherwise stable display.
+                    allow_decimal_recovery = timestamp-last_profile_fallback >= 1
+                    if allow_decimal_recovery:
+                        last_profile_fallback = timestamp
+                    retry = retry_profile_reading(roi_ocr, crop, local, ocfg, .18, .70, allow_decimal_recovery)
+                    debug["color_display_line_retry"] = retry
+                    if retry is not None:
+                        options = [retry]
+                unit_source = "unknown"
+                if options:
+                    selected = max(options, key=lambda item: (item["number_bbox"][3]-item["number_bbox"][1],
+                                                               item["confidence"]))
+                    unit_source = selected.get("unit_recognition_source", "ocr")
+                    range_units.observe(selected["unit"], timestamp)
+                    variant = "color_readout_local_ocr"
+            elif roi is not None and read_local and not unstable_marker and not routed_screen:
                 x1, y1, x2, y2 = roi
                 crop = frame[y1:y2, x1:x2]
                 mode, scale = display_modes.get(track_id, ("color", 1.0)) if compact_display else ("color", ocfg["roi_scale"])
                 enlarged = preprocess_crop(crop, mode, scale, ocfg)
                 local = roi_ocr.read_tracked(enlarged, timestamp, roi, scale, track_id,
                                             force_detection=scene_changed and shift is None,
-                                            allow_unitless=bool(last_unit and timestamp - unit_at <= ocfg["unit_memory_seconds"]),
+                                            allow_unitless=bool(last_unit and timestamp-unit_at <= 2/fps),
                                             geometry_shift=shift)
                 roi_calls += 1
                 last_probe = timestamp
@@ -299,9 +493,40 @@ def run_recognition(args, resources):
                 if local_candidates:
                     selected = min(local_candidates, key=rank)
                     variant = mode
+                if display_recovery and not compact_display:
+                    def local_to_roi(box):
+                        return [(p-origin)*scale for p, origin in zip(box, (x1, y1, x1, y1))]
+                    anchor_box = local_to_roi(anchor)
+                    expected = sum(ch.isdigit() for ch in locator.active["candidate"]["display_value"])
+                    digits = sum(ch.isdigit() for ch in selected["display_value"]) if selected else 0
+                    if global_reading and global_reading["display_decimal_places"] and (
+                            selected is None or digits < expected or not selected["display_decimal_places"]):
+                        selected = {**global_reading, "bbox": local_to_roi(global_reading["bbox"]),
+                                    "number_bbox": local_to_roi(global_reading["number_bbox"]),
+                                    "unit_recognition_source": "full_frame_current_pixels"}
+                        variant = "full_frame_current_pixels"
+                    elif ((selected is None or (not selected["unit"] and not range_unit) or digits < expected)
+                          and timestamp-last_line_retry >= ocfg["fallback_interval_seconds"]-1/fps):
+                        box = anchor_box if selected is None else selected["number_bbox"]
+                        if selected is None or digits < expected:
+                            box = box_union(box, anchor_box)
+                        box = extend_display_line(box, local)
+                        before = roi_ocr.recognition_calls
+                        alternative = roi_ocr.reread_display_line(crop, scale, box, selected, local)
+                        roi_calls += roi_ocr.recognition_calls - before
+                        last_line_retry = timestamp
+                        debug["line_retry"] = alternative
+                        if alternative and prefer_reading(selected, alternative):
+                            selected, variant = alternative, "display_line_current_pixels"
                 duplicate_gray = mode != "color" and abs(roi_ocr.detected_at - timestamp) < 1e-6
-                if (not duplicate_gray and needs_gray_retry(selected, last_unit, unit_at, timestamp, ocfg)
-                        and timestamp - last_fallback >= ocfg["fallback_interval_seconds"]):
+                gray_needed = needs_gray_retry(selected, last_unit, unit_at, timestamp, ocfg)
+                gray_interval = ocfg["fallback_interval_seconds"]
+                if display_recovery and not compact_display:
+                    recent_unit = last_unit and timestamp-unit_at <= ocfg["unit_memory_seconds"]
+                    gray_needed = selected is None or (not selected["unit"] and not (recent_unit or range_unit))
+                    gray_interval *= 2.5
+                if (not duplicate_gray and gray_needed and timestamp - last_fallback >= gray_interval
+                        and "line_retry" not in debug):
                     gray = cv2.cvtColor(enlarged, cv2.COLOR_BGR2GRAY)
                     gray_started = time.perf_counter()
                     fallback = roi_ocr.read(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
@@ -318,6 +543,8 @@ def run_recognition(args, resources):
                         elif (selected["unit"] is None and alternative["unit"] is not None
                               and iou(selected["number_bbox"], alternative["number_bbox"]) >= config["locator"]["association_iou"]):
                             selected = attach_current_unit(selected, alternative)
+                    if display_recovery and not compact_display:
+                        selected = attach_unit_items(selected, fallback, ocfg["unit_min_confidence"])
                     last_fallback = timestamp
                 expected_digits = sum(ch.isdigit() for ch in locator.active["candidate"]["display_value"])
                 incomplete_digits = (selected is not None and selected["value"] != 0
@@ -369,6 +596,32 @@ def run_recognition(args, resources):
                         and sum(ch.isdigit() for ch in selected["display_value"]) < expected_digits):
                     debug["rejected_incomplete_digits"] = selected
                     selected = None
+                if (display_recovery and not compact_display and selected
+                        and not selected["display_decimal_places"] and selected["value"] != 0):
+                    digits = selected["display_value"].lstrip("+-")
+                    box = [coordinate/scale for coordinate in selected["number_bbox"]]
+                    dot = lcd_decimal_position(crop, box, len(digits))
+                    if dot is not None:
+                        signature = (track_id, len(digits), dot)
+                        confirmation_gap = max(.8, ocfg["fallback_interval_seconds"] + .5/fps)
+                        confirmed = (recent_decimal and recent_decimal[0] == signature
+                                     and timestamp-recent_decimal[1] <= confirmation_gap)
+                        recent_decimal = (signature, timestamp)
+                        debug["lcd_decimal"] = {"position": dot, "confirmed": bool(confirmed), "raw": selected["raw_ocr"]}
+                        if confirmed:
+                            sign = selected["display_value"][:-len(digits)]
+                            raw = selected["raw_ocr"]
+                            selected.update(parse_reading(sign+digits[:dot]+"."+digits[dot:], selected["unit"]))
+                            selected["raw_ocr"] = raw
+                            variant = "lcd_decimal_current_pixels"
+                        else:
+                            if not incomplete_digits and iou(anchor_box, selected["number_bbox"]) >= .6:
+                                roi_ocr.remember_display_line(selected, local, timestamp, roi, scale, track_id)
+                            debug["rejected_ambiguous_integer"] = selected
+                            selected = None
+                    elif (track_id, len(digits)) in fractional_tracks:
+                        debug["rejected_ambiguous_integer"] = selected
+                        selected = None
                 if (compact_display and selected and "." not in selected["corrected_ocr"]
                         and len(selected["display_value"].lstrip("+-")) >= ocfg.get("integer_proposal_min_digits", 4) and selected["value"] != 0):
                     original = selected
@@ -377,13 +630,18 @@ def run_recognition(args, resources):
                         polygon = next((item.get("polygon") for item in local
                                         if item["bbox"] == original["number_bbox"]), None)
                         before = roi_ocr.recognition_calls
-                        selected = roi_ocr.recover_spaced_decimal(frame, roi, scale, original, polygon)
+                        recovered = roi_ocr.recover_spaced_decimal(frame, roi, scale, original, polygon)
+                        if recovered is not None:
+                            selected = recovered
                         roi_calls += roi_ocr.recognition_calls - before
                     if selected is None:
                         debug["rejected_ambiguous_integer"] = original
-                    else:
+                    elif selected is not original:
                         debug["decimal_retry"] = {"original": original, "recovered": selected}
                         variant = "gap_contrast"
+                if display_recovery and not compact_display and incomplete_digits and selected:
+                    debug["rejected_incomplete_digits"] = selected
+                    selected = None
                 if selected:
                     def to_global(box):
                         return [box[0]/scale+x1, box[1]/scale+y1, box[2]/scale+x1, box[3]/scale+y1]
@@ -391,11 +649,31 @@ def run_recognition(args, resources):
                                                        "number_bbox": to_global(selected["number_bbox"])}, timestamp)
                     if not consistent:
                         selected = None
-                if selected and selected["unit"]:
+                    elif display_recovery:
+                        unstable_marker = unstable_marker or color_display_unstable(frame, to_global(selected["number_bbox"]))
+                        if selected["display_decimal_places"]:
+                            fractional_tracks.add((track_id, sum(ch.isdigit() for ch in selected["display_value"])))
+                            has_numeric_geometry = any(region["numeric"] for region in roi_ocr.regions)
+                            if variant in ("full_frame_current_pixels", "display_line_current_pixels") or (
+                                    variant == "lcd_decimal_current_pixels" and not has_numeric_geometry):
+                                roi_ocr.remember_display_line(selected, local, timestamp, roi, scale, track_id)
+                if selected and range_unit and selected["unit"] and selected["unit"] != range_unit:
+                    debug["range_unit_conflict"] = {"observed": selected["unit"], "confirmed": range_unit}
+                    raw = selected["raw_ocr"]
+                    selected = {**selected, **parse_reading(selected["display_value"], range_unit), "raw_ocr": raw}
+                    unit_source = "confirmed_fixed_range"
+                elif selected and selected["unit"]:
                     last_unit, unit_at = selected["unit"], timestamp
                     unit_source = selected.get("unit_recognition_source", "ocr")
+                    if not unstable_marker:
+                        range_units.observe(selected["unit"], timestamp)
+                elif selected and range_unit:
+                    raw = selected["raw_ocr"]
+                    selected = {**selected, **parse_reading(selected["display_value"], range_unit), "raw_ocr": raw}
+                    unit_source = "confirmed_fixed_range"
                 elif selected and last_unit and timestamp - unit_at <= ocfg["unit_memory_seconds"]:
-                    selected = {**selected, **parse_reading(selected["raw_ocr"], last_unit)}
+                    raw = selected["raw_ocr"]
+                    selected = {**selected, **parse_reading(selected["display_value"], last_unit), "raw_ocr": raw}
                     unit_source = "recent_same_roi"
                 else:
                     unit_source = "unknown"
@@ -407,6 +685,8 @@ def run_recognition(args, resources):
                        value_g=None, resolution_g=None, confidence=0.0,
                        unit_source=unit_source, ocr_variant=variant,
                        reading_issue=("experimental_sparse_interval" if not read_local else
+                                      "display_unit_absent" if (native_lcd or black_lcd) and screen_sample.unit_state == "absent" else
+                                      "display_unstable_marker" if unstable_marker else
                                       "numeric_digit_count_unresolved" if "rejected_incomplete_digits" in debug else
                                       "decimal_unresolved" if "rejected_ambiguous_integer" in debug else
                                       "numeric_crop_incomplete" if selected is None and
@@ -415,10 +695,14 @@ def run_recognition(args, resources):
                 for key in ("raw_ocr", "corrected_ocr", "value", "unit", "display_value",
                             "display_decimal_places", "value_g", "resolution_g", "confidence"):
                     row[key] = selected[key]
+            if (track_gray_digits and native_lcd and screen_sample.unit_state == "absent"
+                    and screen_sample.reading):
+                row["unitless_display_value"] = screen_sample.reading["display_value"]
             detector.observe(row)
-            if row["value_g"] is not None and "." in row["corrected_ocr"]:
+            if (row["value_g"] is not None and "." in row["corrected_ocr"]
+                    and (not display_recovery or unit_source not in ("recent_same_roi", "confirmed_fixed_range"))):
                 last_reading_at = timestamp
-            if roi is not None:
+            if roi is not None and not routed_screen:
                 if compact_proposal(locator.active["candidate"], ocfg):
                     proposal_attempts[track_id] = proposal_attempts.get(track_id, 0) + 1
             rows.append(row)
@@ -427,7 +711,7 @@ def run_recognition(args, resources):
                 debug.update(preprocessing_mode=mode, roi_scale=scale, compact_display=compact_display)
             debug["global_scan_interval_seconds"] = global_interval
             if screen_tracker is not None:
-                if roi is not None and roi_ocr.region_track == track_id and roi_ocr.detected_at == timestamp:
+                if roi is not None and not routed_screen and roi_ocr.region_track == track_id and roi_ocr.detected_at == timestamp:
                     screen_tracker.remember(frame, roi_ocr.regions, track_id)
                 debug["experimental_geometry_shift"] = shift
             write_started = time.perf_counter()
@@ -466,7 +750,7 @@ def run_recognition(args, resources):
         asr_started = time.perf_counter()
         audio = extract_audio(args.video, out / "debug/audio.wav", args.max_seconds)
         progress("[4/5] 开始语音识别；加载模型和分析音频时可能暂时没有分段输出。")
-        segments, asr_info = transcribe_isolated(audio, args.config, args.device, ROOT, out / "debug/asr_worker.json")
+        segments, asr_info = transcribe_isolated(audio, effective_config_path, args.device, ROOT, out / "debug/asr_worker.json")
         asr_seconds = time.perf_counter() - asr_started
         progress(f"[4/5] 语音识别完成，共 {len(segments)} 段，耗时 {asr_seconds:.1f} 秒。")
     else:
@@ -484,7 +768,7 @@ def run_recognition(args, resources):
         write_json(windows_path, windows)
         progress(f"[ASR] 对 {len(windows)} 个与视觉量级冲突的短语音片段独立复读。")
         try:
-            clips, _ = transcribe_isolated(audio, args.config, args.device, ROOT,
+            clips, _ = transcribe_isolated(audio, effective_config_path, args.device, ROOT,
                                            out / "debug/asr_retry.json", windows_path=windows_path)
         except (CalledProcessError, OSError, ValueError) as exc:
             progress(f"[ASR] 短语音复读失败，保留原结果：{exc}")
@@ -500,12 +784,25 @@ def run_recognition(args, resources):
         asr_seconds += time.perf_counter() - retry_started
     if retry_indices:
         flag_unresolved_audio_conflicts(events, measurements, detector.segments, config["matching"])
-    from src.visual_candidates import visual_candidates, unconfirmed_tail
-    matched_timestamps = ({m["display_reading_timestamp"] for m in measurements if m["status"] == "matched"}
+    from src.visual_candidates import confirm_silent_tail, silent_weighings, visual_candidates, unconfirmed_tail
+    matched_bounds = {(m["stable_start"], m["stable_end"]) for m in measurements if m["status"] == "matched"}
+    matched_timestamps = ({s["display_reading_timestamp"] for s in detector.segments
+                           if (s["start"], s["end"]) in matched_bounds}
                           if dense_windows else None)
     candidates = visual_candidates(detector.segments, max(config["stability"]["stable_seconds"], 3.0),
-                                   readings=rows, matched_timestamps=matched_timestamps)
+                                   readings=rows, matched_timestamps=matched_timestamps,
+                                   use_unstable_transitions=not events,
+                                   max_sample_gap=config["stability"]["max_gap_seconds"])
     write_json(out / "visual_candidates.json", candidates)
+    visual_weighings = silent_weighings(candidates, rows) if not events else []
+    sample_gap = config["stability"]["max_gap_seconds"]
+    tail = unconfirmed_tail(rows, max_gap=sample_gap if not events else None)
+    if not meta["has_audio"] and args.max_seconds is None:
+        short = confirm_silent_tail(tail, candidates, rows, meta["duration"], sample_gap,
+                                    config["stability"].get("silent_eof_min_seconds", 0))
+        if short is not None:
+            visual_weighings.append({**short, "round_id": len(visual_weighings)+1})
+            tail = None
     if not events:
         progress(f"视觉候选 {len(candidates)} 个；无语音称量事件，保留候选供核对，不推定标准重量或次数。")
     time_origin = resolve_time_origin(meta, segments, config.get("time", {}))
@@ -520,6 +817,8 @@ def run_recognition(args, resources):
     warnings = list(time_origin["warnings"])
     if events and len(events) != len(candidates):
         warnings.append("speech_visual_evidence_count_mismatch")
+    if events and not any(row["status"] == "matched" for row in measurements):
+        warnings.append("no_confirmed_measurements")
     if not events:
         warnings.append("visual_candidates_require_review")
     if any(c["separation_evidence"] == "independence_not_proven" for c in candidates):
@@ -551,7 +850,7 @@ def run_recognition(args, resources):
         warnings.append("no_measurement_speech_events")
     if not detector.segments:
         warnings.append("no_stable_readings")
-    if rows and rows[-1].get("value_g") is not None and not rows[-1].get("stable"):
+    if tail and tail.get("measured_value") is not None:
         warnings.append("last_reading_not_stably_confirmed")
     for filename, data in (("asr_segments.json", segments), ("events.json", events),
                            ("stable_segments.json", detector.segments), ("identity_candidates.json", ids.evidence)):
@@ -563,6 +862,8 @@ def run_recognition(args, resources):
                "text_detection_calls": ocr.detection_calls + roi_ocr.detection_calls,
                "roi_recognition_only_calls": roi_ocr.recognition_calls,
                "parsed_readings": sum(r["value"] is not None for r in rows),
+               "screen_profile_samples": profile_counts,
+               "unit_absent_ocr_skips": unit_absent_skips,
                "readings_with_unit": sum(r["value_g"] is not None for r in rows),
                "stable_segments": len(detector.segments), "speech_events": len(events),
                "matched_events": sum(r["status"] == "matched" for r in measurements),
@@ -577,8 +878,9 @@ def run_recognition(args, resources):
                "total_seconds": time.perf_counter() - started}
     write_json(out / "result.json", {**identity, "measurements": measurements,
                                   "visual_candidates": candidates,
+                                  "visual_weighings": visual_weighings,
                                   "recognition_mode": "speech_events" if events else "visual_candidates",
-                                  "unconfirmed_tail": unconfirmed_tail(rows),
+                                  "unconfirmed_tail": tail,
                                   "warnings": warnings, "metrics": metrics, "asr_info": asr_info,
                                   "time_origin": time_origin,
                                   "identity_sources": identity_sources, "vision_identity": vision_identity,
@@ -590,7 +892,8 @@ def run_recognition(args, resources):
     outcome = f"提取 {len(candidates)} 个视觉稳定候选（需核对）"
     if events:
         outcome += f"；关联 {metrics['matched_events']}/{metrics['speech_events']} 个语音事件"
-    progress(f"识别完成：{outcome}；"
+    completion = "处理完成，未取得正式读数" if "no_confirmed_measurements" in warnings else "识别完成"
+    progress(f"{completion}：{outcome}；"
              f"处理耗时 {metrics['total_seconds']:.1f} 秒。结果目录：{out}")
 
 

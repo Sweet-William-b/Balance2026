@@ -51,6 +51,8 @@ class DisplayLocator:
             track["candidate"] = candidate
         eligible = [t for t in self.tracks if t["hits"] >= self.config["min_hits"] and
                     timestamp - t["last"] <= 1.5]
+        if self.config.get("require_display_evidence", False):
+            eligible = [t for t in eligible if t["unit_hits"] or t["changes"]]
         def score(t):
             b = t["bbox"]
             return math.log1p((b[2]-b[0])*(b[3]-b[1])) + min(t["hits"], 10 if t["unit_hits"] else self.config.get("unitless_hit_cap", 3)) + min(t["changes"], 5) + min(t["unit_hits"], 5)
@@ -70,7 +72,8 @@ class DisplayLocator:
         if iou(self.active["bbox"], candidate["number_bbox"]) < self.config["association_iou"]:
             return False
         self.active["last"] = timestamp
-        if candidate.get("unit") and candidate.get("unit_recognition_source") == "current_frame_decimal_retry":
+        if candidate.get("unit") and (self.config.get("require_display_evidence", False)
+                                      or candidate.get("unit_recognition_source") == "current_frame_decimal_retry"):
             # A unit re-read alongside these digits supports this track even
             # when the full-frame detector only saw a unitless integer.
             self.active["unit_hits"] = max(self.active["unit_hits"], 1)

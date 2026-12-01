@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from main import global_scan_interval
-from src.visual_candidates import visual_candidates
+from src.visual_candidates import silent_weighings, visual_candidates
 
 
 def test_missing_identity_does_not_force_permanent_full_scans():
@@ -47,6 +47,40 @@ def test_silent_candidates_keep_units_precision_and_source():
     assert len(visual_candidates([dict(segments[0], end=2)])) == 0
 
 
+def test_same_reading_on_both_sides_of_unstable_transition():
+    def sample(t, value=None, **changes):
+        return {**dict(timestamp=t, track_id=1, value=value, value_g=value,
+                       unit='g', resolution_g=.001, confidence=.9), **changes}
+
+    def candidates(bridge, enabled=True):
+        first = dict(start=0, end=4, confirmed_at=3, display_reading_timestamp=4,
+                     value_g=10, resolution_g=.001, unit='g', display_value='10.000')
+        second = dict(first, start=12, end=16, confirmed_at=15, display_reading_timestamp=16)
+        rows = [sample(4, 10), *bridge, sample(16, 10)]
+        return visual_candidates([first, second], readings=rows, use_unstable_transitions=enabled)
+
+    changing = [sample(7, 6.3), sample(7.3, 5.2), sample(7.6, 6.1)]
+    found = candidates(changing)
+    assert found[1]['separation_evidence'] == 'observed_unstable_transition'
+    assert found[1]['unstable_transition'] == dict(previous_candidate_id='visual-1',
+                                                    kind='changing_digits', first_timestamp=7,
+                                                    last_timestamp=7.6, supporting_sample_count=3)
+    first, last = silent_weighings(found, changing)
+    assert first['status'] == 'observed_round' and first['display_value'] == '10.000'
+    assert last['status'] == 'observed_platform' and last['display_value'] == '10.000'
+    assert candidates(changing, enabled=False)[1]['separation_evidence'] == 'independence_not_proven'
+
+    for issue in ('display_unstable_marker', 'display_unit_absent'):
+        marker = [sample(t, reading_issue=issue) for t in (7, 7.3, 7.6)]
+        assert candidates(marker)[1]['unstable_transition']['kind'] == 'screen_status'
+    for bridge in (changing[:1], [sample(t, 6.3) for t in (7, 7.3, 7.6)],
+                   [sample(t, 10.001) for t in (7, 7.3, 7.6)],
+                   [sample(t) for t in (7, 7.3, 7.6)],
+                   [sample(t, 5, track_id=2, reading_issue='display_unit_absent') for t in (7, 7.3, 7.6)],
+                   [sample(t, reading_issue='display_unit_absent') for t in (5, 7, 9)]):
+        assert candidates(bridge)[1]['separation_evidence'] == 'independence_not_proven'
+
+
 def test_unit_switch_restarts_confirmation():
     import yaml
     from src.stability import StabilityDetector
@@ -65,6 +99,109 @@ def test_unit_switch_restarts_confirmation():
         row = dict(parse_reading('2.000050 g'), timestamp=i/3, confidence=.99)
         detector.observe(row)
     assert detector.current['display_value'] == '2.000050'
+
+
+def test_track_change_needs_geometry_and_observed_transition():
+    from src.visual_candidates import silent_weighings
+    first = dict(start=0, end=4, confirmed_at=3, display_reading_timestamp=4,
+                 value_g=10, resolution_g=.001, unit='g', display_value='10.000')
+    second = dict(first, start=6, end=10, confirmed_at=9, display_reading_timestamp=10)
+    roi, other = [20, 100, 220, 150], [24, 102, 222, 152]
+    before = dict(timestamp=4, track_id=1, roi=roi)
+    after = dict(timestamp=10, track_id=2, roi=other)
+    missing = [dict(timestamp=t, track_id=2, roi=other) for t in (5, 5.3, 5.6)]
+    def get(bridge, source=after):
+        return visual_candidates([first, second], readings=[before, *bridge, source], use_unstable_transitions=True)
+    continued = get(missing)
+    assert continued[1]['possible_continuation']['kind'] == 'compatible_platform_across_ocr_gap'
+    assert len(silent_weighings(continued, missing)) == 1
+    moving = [dict(row, reading_issue='display_unit_absent') for row in missing]
+    assert get(moving)[1]['separation_evidence'] == 'observed_unstable_transition'
+    offscreen = get(moving, dict(after, roi=[0, 250, 190, 300]))[1]
+    assert offscreen['separation_evidence'] == 'independence_not_proven'
+    assert 'possible_continuation' not in offscreen
+
+
+def test_lcd_decimal_touching_neighbor_requires_visible_gap_pixels():
+    import numpy as np
+    from src.screen_profiles import lcd_digit_ink, lcd_gap_points
+    gray = np.full((180, 800), 180, dtype=np.uint8)
+    positions = [(180, 235), (251, 304), (323, 378)]
+    gray[8:98, 186:235] = 20
+    gray[87:97, 235:246] = 30
+    assert lcd_gap_points(gray, 180, positions) == [1]
+    gray[18:97, 310:317] = 30  # A long stroke is not a decimal.
+    assert lcd_gap_points(gray, 180, positions) == [1]
+    gray[2:6, :638] = 20
+    ink = lcd_digit_ink(gray < 140, 180, 235)
+    assert not ink[:3].any() and ink[15:85].any()
+    gray[87:97, 235:246] = 180
+    assert lcd_gap_points(gray, 180, positions) == []
+
+
+def test_repeated_eof_reading_is_still_unconfirmed():
+    from src.visual_candidates import unconfirmed_tail
+    from src.reading_parser import parse_reading
+    readings = [dict(parse_reading('2000.07 mg'), timestamp=i/3, stable=False,
+                     confidence=.99, track_id=-1, unit_source='lcd_current_pixels') for i in range(7)]
+    tail = unconfirmed_tail(readings, max_gap=.8)
+    assert tail['status'] == 'insufficient_stable_evidence'
+    assert tail['observed_seconds'] == 2 and tail['supporting_sample_count'] == 7
+    readings[-1]['unit_source'] = 'confirmed_fixed_range'
+    assert 'observed_seconds' not in unconfirmed_tail(readings, max_gap=.8)
+
+
+def test_short_silent_tail_requires_separator_and_eof():
+    from src.reading_parser import parse_reading
+    from src.visual_candidates import confirm_silent_tail, unconfirmed_tail
+
+    box = [0, 0, 100, 30]
+    previous = dict(end=2, source_track_id=1, source_roi=box, display_unit='mg', measured_value=2.00007)
+    bridge = [dict(timestamp=3+i/3, track_id=1, roi=box, reading_issue='display_unit_absent') for i in range(3)]
+    samples = [dict(parse_reading('2000.07 mg'), timestamp=5+i/3, track_id=1, roi=box,
+                    unit_source='lcd_current_pixels', confidence=.98) for i in range(7)]
+    tail = unconfirmed_tail(samples, max_gap=.8)
+    assert confirm_silent_tail(tail, [previous], bridge+samples, 7.2, .8, 1.8)['status'] == 'observed_short_tail'
+    assert confirm_silent_tail(tail, [previous], samples, 7.2, .8, 1.8) is None
+    assert confirm_silent_tail(tail, [previous], bridge+samples, 8.0, .8, 1.8) is None
+    assert confirm_silent_tail(tail, [previous], bridge+samples, 7.2, .8, 2.1) is None
+    pseudo_tail = dict(tail, source_track_id=-1)
+    pseudo_previous = dict(previous, source_track_id=-1, source_roi=[500, 0, 600, 30])
+    assert confirm_silent_tail(pseudo_tail, [pseudo_previous], bridge+samples, 7.2, .8, 1.8) is None
+    numeric = [dict(parse_reading(text), timestamp=3+i/3, track_id=1, roi=box, confidence=.98)
+               for i, text in enumerate(('1999.91 mg', '1999.80 mg', '2000.20 mg'))]
+    original = dict(previous, display_decimal_places=2)
+    assert confirm_silent_tail(tail, [original], numeric+samples, 7.2, .8, 1.8)[
+        'unstable_transition']['kind'] == 'changing_digits'
+
+
+def test_first_sustained_silent_value_ignores_later_drift():
+    from src.reading_parser import parse_reading
+    from src.visual_candidates import first_sustained_display
+
+    rows = [dict(parse_reading(text + ' mg'), timestamp=index / 3,
+                 track_id=1, confidence=.99, unit_source='lcd_current_pixels')
+            for index, text in enumerate(['2000.04'] * 7 + ['2000.05'] * 10 + ['2000.06'] * 10)]
+    sample, start = first_sustained_display(rows, 'mg', 1, 3, .8)
+    assert sample is rows[16] and start == rows[7]['timestamp']
+    rows[10]['unit_source'] = 'recent_same_roi'
+    sample, start = first_sustained_display(rows, 'mg', 1, 3, .8)
+    assert sample is rows[26] and start == rows[17]['timestamp']
+
+
+def test_lcd_geometry_retry_requires_current_matching_unit():
+    from unittest.mock import patch
+    import numpy as np
+    from src.screen_profiles import ScreenProfiles
+
+    quad = np.float32([[11, 10], [110, 12], [109, 50], [10, 48]])
+    screen = np.zeros((180, 800, 3), dtype=np.uint8)
+    for unit, expected in [('mg', {'unit': 'mg'}), ('g', None), (None, None)]:
+        with patch('src.screen_profiles.rectify', return_value=screen) as warp, \
+             patch('src.screen_profiles.read_lcd', side_effect=[('visible', None), ('visible', {'unit': 'mg'})]), \
+             patch('src.screen_profiles.unit_from_lcd', return_value=(unit, None)):
+            result = ScreenProfiles.lcd_sample(None, screen, quad, True, True)
+        assert warp.call_count == 2 and result.reading == expected
 
 
 def test_printed_label_cannot_lock_out_larger_unitless_lcd():
@@ -141,6 +278,13 @@ def test_unit_variant_never_replaces_numeric_digits():
 if __name__ == '__main__':
     test_missing_identity_does_not_force_permanent_full_scans()
     test_silent_candidates_keep_units_precision_and_source()
+    test_same_reading_on_both_sides_of_unstable_transition()
+    test_track_change_needs_geometry_and_observed_transition()
+    test_lcd_decimal_touching_neighbor_requires_visible_gap_pixels()
+    test_repeated_eof_reading_is_still_unconfirmed()
+    test_short_silent_tail_requires_separator_and_eof()
+    test_first_sustained_silent_value_ignores_later_drift()
+    test_lcd_geometry_retry_requires_current_matching_unit()
     test_unit_switch_restarts_confirmation()
     test_printed_label_cannot_lock_out_larger_unitless_lcd()
     test_observed_serial_format_needs_repeated_exact_ocr()
