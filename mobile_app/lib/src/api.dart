@@ -99,6 +99,25 @@ class Api {
 
   Future<Json> get(String path, {Json? query}) async =>
       asJson(await _request(() => dio.get(path, queryParameters: query)));
+  Future<Json> updateRecord(
+    String id,
+    String action,
+    int version,
+    Json fields,
+  ) async {
+    final path = '/records/${Uri.encodeComponent(id)}/$action';
+    final data = {...fields, 'version_no': version};
+    return asJson(
+      await _request(() {
+        return switch (action) {
+          'measurements' || 'conditions' => dio.patch(path, data: data),
+          'operator-verification' || 'submit' => dio.post(path, data: data),
+          _ => throw ArgumentError.value(action, 'action'),
+        };
+      }),
+    );
+  }
+
   Future<Json> login(String username, String password) async => asJson(
     await _request(
       () => dio.post(

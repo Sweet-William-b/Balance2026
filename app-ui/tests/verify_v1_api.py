@@ -533,6 +533,87 @@ try:
     check("record_status=returned 鍙瓫閫?", returned_list.get("total") >= 1,
           str(returned_list.get("total")))
 
+    section("手机核对、退回重送与版本保护")
+    path = f"/api/v1/records/{complete_id}"
+    version = returned["version_no"]
+    assert returned["measurements"][0].get("review_seq"), returned["measurements"]
+    seq = returned["measurements"][0]["review_seq"]
+    changes = {"version_no": version, "reason": "核对原画面后更正单位",
+               "measurements": [{"seq": seq, "rawDisplayValue": "200000.2", "rawDisplayUnit": "mg"}]}
+    check("本人退回记录支持编辑", {"measurements", "conditions", "submit"} <= set(returned["review_actions"]))
+    for alias in ("lier", "qiyi"):
+        _, login_data = login(alias)
+        unauthorized = login_data["access_token"]
+        status, _, _ = request("PATCH", path + "/measurements", token=unauthorized, body=changes)
+        check(f"{alias} 不能写入此记录", status == 403, str(status))
+    status, corrected, _ = request("PATCH", path + "/measurements", token=token, body=changes)
+    check("手机修正并由电脑按 mg 换算", status == 200
+          and corrected["version_no"] == version + 1
+          and corrected["measurements"][0]["raw_value"] == "200000.2"
+          and corrected["measurements"][0]["normalized_value_g"] == "200.0002", str(status))
+    status, _, _ = request("PATCH", path + "/measurements", token=token, body=changes)
+    check("过期测量版本不能覆盖", status == 409, str(status))
+    status, submitted, _ = request("POST", path + "/submit", token=token,
+                                  body={"version_no": corrected["version_no"]})
+    check("手机将退回记录重新提交", status == 200 and submitted["record_status"] == "pending_review", str(status))
+    condition_input = {
+        "version_no": submitted["version_no"],
+        "cleaning_status": "abnormal", "level_status": "ok",
+        "internal_calibration_result": "pass", "external_calibration_result": "pass",
+    }
+    status, _, _ = request("PATCH", path + "/conditions", token=token, body=condition_input)
+    check("异常检查必须有说明", status == 422, str(status))
+    status, recalled, _ = request("PATCH", path + "/conditions", token=token,
+                          body={**condition_input, "abnormal_note": "清洁异常，停用并通知维护"})
+    check("手机修正待复核记录后撤回草稿", status == 200 and recalled["record_status"] == "draft"
+          and recalled["daily_release_status"] == "unusable", str(status))
+    status, resubmitted, _ = request("POST", path + "/submit", token=token,
+                                    body={"version_no": recalled["version_no"]})
+    check("修正后送审成功", status == 200 and resubmitted["record_status"] == "pending_review", str(status))
+    web_path = f"/api/records/{complete_id}"
+    for action, body in (("confirm", {}), ("reject", {"reason": "测试过期复核"})):
+        status, _, _ = request("POST", web_path + "/" + action, token=reviewer_token,
+                               body={"versionNo": submitted["version_no"], **body})
+        check(f"网页 {action} 不能处理已重送版本", status == 409, str(status))
+    status, web_confirmed, _ = request("POST", web_path + "/confirm", token=reviewer_token,
+                                      body={"versionNo": resubmitted["version_no"]})
+    check("网页能确认并锁定手机送审的同一记录", status == 200
+          and web_confirmed["record"]["id"] == complete_id
+          and web_confirmed["record"]["status"] == "confirmed"
+          and web_confirmed["measurements"][0]["rawDisplayValue"] == "200000.2", str(status))
+    status, confirmed, _ = request("GET", path, token=token)
+    check("手机已确认记录只显示结果", status == 200 and confirmed["review_actions"] == [], str(status))
+    status, _, _ = request("PATCH", path + "/measurements", token=token,
+                           body={**changes, "version_no": confirmed["version_no"]})
+    check("手机不能修改已确认记录", status == 409, str(status))
+
+    db = connect(DB_PATH)
+    partial = verification_service.create_from_run(
+        db, actor=actor, result={"balance_id": "DZTP170911C", "measurements": complete_measurements[:-1]},
+        weight_set_id=weight_set_id, verified_on="2026-10-25",
+        video_start_time="2026-10-25T11:10:00+08:00", allow_incomplete=True,
+        operator_identity_status="unverified")
+    db.close()
+    partial_path = f"/api/v1/records/{partial['record']['id']}"
+    status, draft, _ = request("GET", partial_path, token=token)
+    check("缺测槽位及本人核验选项可见", status == 200
+          and draft["measurements"][-1]["needs_review"]
+          and draft["operator_verification_option"]["employeeNo"] == "JY101", str(status))
+    status, _, _ = request("POST", partial_path + "/submit", token=token, body={"version_no": draft["version_no"]})
+    check("人员未核验时拦截提交", status == 409, str(status))
+    status, verified, _ = request("POST", partial_path + "/operator-verification", token=token,
+        body={"version_no": draft["version_no"], "reason": "片头编号卡与本人工号一致",
+              "operator_id": draft["operator_verification_option"]["id"]})
+    check("手机核验本人并留痕", status == 200 and not verified["operator_verification_required"], str(status))
+    status, filled, _ = request("PATCH", partial_path + "/measurements", token=token,
+        body={"version_no": verified["version_no"], "reason": "按视频补录缺测",
+              "measurements": [{"seq": draft["measurements"][-1]["measurement_seq"],
+                                "rawDisplayValue": "10.0000", "rawDisplayUnit": "g", "videoOffsetSec": 120}]})
+    check("从手机补齐缺测槽位并推导测量时间", status == 200
+          and filled["measurements"][-1]["raw_value"] == "10.0000"
+          and not filled["measurements"][-1]["needs_review"]
+          and filled["measurements"][-1]["measurement_time"] is not None, str(status))
+
     status, payload, _ = request("GET", "/api/health")
     check("鏃?/api/health 浠嶅彲鐢?", status == 200, f"status={status}")
 

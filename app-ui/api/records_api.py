@@ -163,7 +163,7 @@ def confirm(request: Request) -> tuple[int, dict]:
     payload = verification_service.confirm_record(
         request.db, actor=request.actor, record_id=request.path_param("id"),
         note=request.get("note"), collection_time_checked=request.get("collectionTimeChecked") is True,
-        client_ip=request.client_ip)
+        expected_version=request.get("versionNo"), client_ip=request.client_ip)
     return 200, {"ok": True, **payload}
 
 
@@ -171,7 +171,7 @@ def reject(request: Request) -> tuple[int, dict]:
     payload = verification_service.reject_record(
         request.db, actor=request.actor, record_id=request.path_param("id"),
         reason=request.need_str("reason", label="退回原因"),
-        client_ip=request.client_ip)
+        expected_version=request.get("versionNo"), client_ip=request.client_ip)
     return 200, {"ok": True, **payload}
 
 

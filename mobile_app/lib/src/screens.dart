@@ -7,8 +7,12 @@ import 'upload.dart';
 import 'dashboard.dart';
 import 'collection_draft.dart';
 import 'collection_queue_page.dart';
+import 'record_review.dart';
+import 'record_video.dart';
 import 'widgets.dart';
 import 'package:image_picker/image_picker.dart';
+
+export 'widgets.dart' show note;
 
 String label(dynamic value) =>
     const {
@@ -50,23 +54,6 @@ String label(dynamic value) =>
 String problem(Object error) =>
     error is ApiError ? error.message : '操作未完成，请重试或联系管理员';
 Widget gap([double n = 16]) => SizedBox(height: n);
-Widget note(String text, {bool error = false}) => Container(
-  width: double.infinity,
-  padding: const EdgeInsets.all(14),
-  decoration: BoxDecoration(
-    color: error ? const Color(0xfffff5df) : const Color(0xffedf3f9),
-    borderRadius: BorderRadius.circular(6),
-    border: Border.all(
-      color: error ? const Color(0xffefb94a) : const Color(0xffc8d6e6),
-    ),
-  ),
-  child: Text(
-    text,
-    style: TextStyle(
-      color: error ? const Color(0xff9b6100) : const Color(0xff19375b),
-    ),
-  ),
-);
 Future<void> openPage(BuildContext context, Widget page) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
 
@@ -904,8 +891,6 @@ class _TaskState extends State<TaskScreen> with WidgetsBindingObserver {
             gap(),
             if (t['message'] != null) Text(display(t['message'])),
             if (t['needs_start_time'] == true) note('请在网页补充拍摄时间，完成后可查看记录。'),
-            if (t['status'] == 'completed' && t['record_id'] != null)
-              note('识别已完成，请在网页核对并提交复核。'),
             gap(),
             if (t['error'] != null)
               note(
@@ -931,7 +916,7 @@ class _TaskState extends State<TaskScreen> with WidgetsBindingObserver {
                     id: t['record_id'].toString(),
                   ),
                 ),
-                child: const Text('查看校验结果'),
+                child: Text(widget.session.canUpload ? '查看并核对结果' : '查看校验结果'),
               ),
           ],
         ],
@@ -978,6 +963,99 @@ class _RecordState extends State<RecordScreen> {
     }
   }
 
+  Future<void> edit(Json record, String action, {Json? measurement}) async {
+    final updated = await Navigator.of(context).push<Json>(
+      MaterialPageRoute(
+        builder: (_) => RecordReviewEditor(
+          session: widget.session,
+          record: record,
+          action: action,
+          measurement: measurement,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (updated == null) {
+      await load();
+      return;
+    }
+    setState(() {
+      this.record = updated;
+      error = null;
+    });
+    final message = action == 'submit'
+        ? '已提交复核'
+        : record['record_status'] == 'pending_review' &&
+              updated['record_status'] == 'draft'
+        ? '已保存为草稿，请重新提交'
+        : '已保存';
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Widget reviewSummary(Json record, List<Json> measurements) {
+    final pending = measurements.where(requiresMeasurementReview).length;
+    final missingSlots = (9 - measurements.length).clamp(0, 9);
+    final remaining = pending + missingSlots;
+    final conditions = conditionLabels.keys.map((key) => record[key]);
+    final needsConditions =
+        conditions.any((value) => value == null) ||
+        (needsAbnormalNote(record, conditions) &&
+            [
+              '',
+              '无',
+            ].contains(record['abnormal_note']?.toString().trim() ?? ''));
+    final needsIdentity = record['operator_verification_required'] == true;
+    final ready =
+        remaining == 0 &&
+        measurements.length == 9 &&
+        !needsConditions &&
+        !needsIdentity;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (record['record_status'] == 'pending_review')
+          const Text('复核中。修正后需要重新提交。')
+        else
+          Text(
+            [
+              if (remaining > 0) '待核对 $remaining 项',
+              if (needsConditions) '检查未完整',
+              if (needsIdentity) '人员待核验',
+              if (ready) '可提交复核',
+            ].join(' · '),
+          ),
+        if (needsIdentity &&
+            !canReview(record, 'operator-verification') &&
+            record['record_status'] != 'pending_review')
+          const Text('请先在电脑服务配置本人工号。'),
+        Wrap(
+          spacing: 8,
+          children: [
+            if (canReview(record, 'conditions'))
+              OutlinedButton(
+                onPressed: busy ? null : () => edit(record, 'conditions'),
+                child: Text(needsConditions ? '填写使用前检查' : '使用前检查'),
+              ),
+            if (canReview(record, 'operator-verification'))
+              OutlinedButton(
+                onPressed: busy
+                    ? null
+                    : () => edit(record, 'operator-verification'),
+                child: const Text('核验校验人员'),
+              ),
+            if (canReview(record, 'submit'))
+              FilledButton(
+                onPressed: ready && !busy ? () => edit(record, 'submit') : null,
+                child: const Text('提交复核'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget row(String k, dynamic v) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 5),
     child: Text('$k：${v is bool ? (v ? '是' : '否') : display(v)}'),
@@ -985,9 +1063,16 @@ class _RecordState extends State<RecordScreen> {
   @override
   Widget build(BuildContext context) {
     final r = record;
+    final measurements = (r?['measurements'] as List? ?? [])
+        .map(asJson)
+        .toList();
+    final canEdit = r != null && canReview(r, 'measurements');
+    final video = r == null
+        ? null
+        : recordVideoUri(widget.session, widget.id, r['video_url']);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('校验结果 · 只读'),
+        title: Text(canEdit ? '校验核对' : '校验结果'),
         actions: [
           IconButton(
             onPressed: load,
@@ -1035,6 +1120,24 @@ class _RecordState extends State<RecordScreen> {
                 ],
               ),
               row('记录编号', r['record_no'] ?? r['id'] ?? r['record_id']),
+              if (r['review_comment'] != null) row('复核意见', r['review_comment']),
+              if (canEdit) ...[
+                gap(8),
+                reviewSummary(r, measurements),
+              ] else if (!r.containsKey('review_actions') &&
+                  widget.session.canUpload &&
+                  r['record_status'] != 'confirmed')
+                note('更新电脑端后即可在手机核对；当前可在网页操作。'),
+              if (video != null)
+                TextButton.icon(
+                  onPressed: () => openRecordVideo(
+                    context,
+                    session: widget.session,
+                    uri: video,
+                  ),
+                  icon: const Icon(Icons.play_circle_outline),
+                  label: const Text('原视频'),
+                ),
               row('校验日期', r['verified_on']),
               row(
                 '拍摄开始',
@@ -1075,9 +1178,8 @@ class _RecordState extends State<RecordScreen> {
                 style: TextStyle(color: Color(0xff647b98), height: 1.6),
               ),
               gap(),
-              ..._measurementGroups(r['measurements'] as List? ?? []),
-              if ((r['measurements'] as List? ?? []).isEmpty)
-                note('暂无测量明细，请等待电脑处理或在网页核对。'),
+              ..._measurementGroups(r, measurements, video),
+              if (measurements.isEmpty) note('暂无测量明细，请等待电脑处理或在网页核对。'),
               gap(),
               row('备注', r['remark']),
               if (r['abnormal_note'] != null) row('异常说明', r['abnormal_note']),
@@ -1085,10 +1187,10 @@ class _RecordState extends State<RecordScreen> {
                 row('复核人员', (r['reviewer'] as Map)['name']),
               if (r['reviewed_at'] != null)
                 row('复核时间', localDateTime(r['reviewed_at'])),
-              if (r['review_comment'] != null) row('复核意见', r['review_comment']),
               row('更新时间', localDateTime(r['last_updated'] ?? r['updated_at'])),
               gap(),
-              const Text('结果与记录状态以电脑服务为准。需要修正或复核时，请使用网页端。'),
+              if (canReview(r, 'submit') && measurements.isNotEmpty)
+                reviewSummary(r, measurements),
             ],
           ],
         ),
@@ -1096,10 +1198,9 @@ class _RecordState extends State<RecordScreen> {
     );
   }
 
-  List<Widget> _measurementGroups(List<dynamic> raw) {
+  List<Widget> _measurementGroups(Json record, List<Json> raw, Uri? video) {
     final groups = <String, List<Json>>{};
-    for (final value in raw) {
-      final item = asJson(value);
+    for (final item in raw) {
       final nominal = item['nominal_value_g']?.toString();
       final key = nominal == null
           ? 'unknown'
@@ -1139,14 +1240,14 @@ class _RecordState extends State<RecordScreen> {
         widgets.add(gap(8));
       }
       for (final m in entries.value) {
-        widgets.add(_measurement(m));
+        widgets.add(_measurement(record, m, video));
         widgets.add(gap(12));
       }
     }
     return widgets;
   }
 
-  Widget _measurement(Json m) => Card(
+  Widget _measurement(Json record, Json m, Uri? video) => Card(
     child: Padding(
       padding: const EdgeInsets.all(18),
       child: Column(
@@ -1163,12 +1264,12 @@ class _RecordState extends State<RecordScreen> {
           ),
           gap(8),
           StatusTag(
-            m['needs_review'] == true
+            requiresMeasurementReview(m)
                 ? '待人工核对'
                 : m['item_result'] == null
                 ? '待判定'
                 : label(m['item_result']),
-            value: m['needs_review'] == true
+            value: requiresMeasurementReview(m)
                 ? 'pending_review'
                 : m['item_result'],
           ),
@@ -1190,7 +1291,31 @@ class _RecordState extends State<RecordScreen> {
                 : '${m['measurement_video_offset_s']} 秒',
           ),
           if ((m['anomalies'] as List? ?? []).isNotEmpty)
-            row('异常标记', (m['anomalies'] as List).map(label).join('、')),
+            row('识别标记', (m['anomalies'] as List).map(label).join('、')),
+          Wrap(
+            spacing: 8,
+            children: [
+              if (video != null &&
+                  videoPosition(m['measurement_video_offset_s']) != null)
+                TextButton.icon(
+                  onPressed: () => openRecordVideo(
+                    context,
+                    session: widget.session,
+                    uri: video,
+                    start: videoPosition(m['measurement_video_offset_s'])!,
+                  ),
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('回看取值'),
+                ),
+              if (canReview(record, 'measurements'))
+                OutlinedButton(
+                  onPressed: busy
+                      ? null
+                      : () => edit(record, 'measurements', measurement: m),
+                  child: Text(requiresMeasurementReview(m) ? '核对本次' : '查看或修正'),
+                ),
+            ],
+          ),
         ],
       ),
     ),

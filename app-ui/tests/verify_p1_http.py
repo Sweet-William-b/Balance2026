@@ -405,7 +405,7 @@ try:
         ('id="view-record-detail"', '记录详情视图容器'),
         ('id="toast-stack"', '浮动提示容器'),
         ('src="pages/workbench-overview.js"', '工作台概览脚本'),
-        ('src="pages/workbench-mine.js"', '我的记录脚本'),
+        ('src="pages/workbench-mine.js', '我的记录脚本'),
     ):
         check(f"index.html 含 {label}", needle in html, needle)
 

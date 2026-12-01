@@ -222,16 +222,27 @@ void main() {
     expect(find.text('版本 2'), findsOneWidget);
     expect(find.text('记录编号：R-20261112-001'), findsOneWidget);
     expect(find.text('砝码套装：FM-05'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('外校：不适用'),
+      110,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('清洁：正常'), findsOneWidget);
     expect(find.text('水平：异常'), findsOneWidget);
     expect(find.text('内校：合格'), findsOneWidget);
     expect(find.text('外校：不适用'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.textContaining('砝码 L1 ='),
-      240,
-      scrollable: find.byType(Scrollable).first,
+    final recordScroll = tester.state<ScrollableState>(
+      find.byType(Scrollable).first,
     );
-    await tester.pumpAndSettle();
+    final normalized = find.text('规范化值：20.00000 g');
+    for (
+      var attempt = 0;
+      attempt < 12 && normalized.hitTestable().evaluate().isEmpty;
+      attempt++
+    ) {
+      recordScroll.position.jumpTo(recordScroll.position.pixels + 40);
+      await tester.pump();
+    }
     expect(find.text('砝码 L1 = 20 g · 3 次'), findsOneWidget);
     expect(find.text('20.0000 g'), findsWidgets);
     expect(find.text('规范化值：20.00000 g'), findsOneWidget);

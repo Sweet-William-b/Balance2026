@@ -245,7 +245,7 @@ def has_permission(role: str, permission: str) -> bool:
 #: ★ 只给手机端需要的读权限；手机不提供修正、复核、配置维护。
 MOBILE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "operator": (
-        "task:create", "task:read", "record:read",
+        "task:create", "task:read", "record:read", "record:edit", "record:submit",
         "balance:read", "weight_set:read",
     ),
     "reviewer": (
