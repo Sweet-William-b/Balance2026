@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
+import re
 import shutil
 import threading
 import time
@@ -29,6 +31,7 @@ from . import verification as verification_service
 from .errors import (
     ConflictError,
     NotFoundError,
+    ServiceError,
     UnsupportedMediaTypeError,
     ValidationError,
 )
@@ -391,20 +394,37 @@ def _task_error_text(task: dict) -> str:
     code = task.get("error_code") or "RECOGNITION_FAILED"
     if code == tmodel.CANCELLED:
         return "识别任务已中止"
+    detail = task.get("error_message") or ""
     if code == "OPERATOR_MISMATCH":
+        marker = "[OPERATOR_MISMATCH]"
+        for line in detail.splitlines():
+            if marker in line:
+                return line.split(marker, 1)[1].strip()
+            if line.startswith("视频人员编号 "):
+                return line
         return "视频人员编号与当前登录人员不一致，识别已中止"
     if code == "RECOGNITION_TIMEOUT":
+        duration = re.match(r"识别超过 ([\d.]+) 秒", detail)
+        if duration:
+            return f"识别超过 {duration[1]} 秒，任务已停止，未生成记录。"
         return "识别超时，请检查视频文件后重试"
     if code == "VIDEO_NOT_FOUND":
         return "视频文件不存在或已丢失"
     if code == "RECORD_CREATE_FAILED":
-        return "识别完成，但记录生成失败"
+        return detail.splitlines()[0] if detail else "识别完成，但记录生成失败"
     if code == "RECORD_READ_FAILED":
         return "识别完成，但读取记录失败"
     if code == "SERVICE_RESTARTED":
         return "服务重启导致任务中断，请重新提交"
     if code == "TASK_ERROR":
         return "任务处理异常，请检查视频和台账后重试"
+    reason = detail.casefold()
+    if "asr model missing" in reason:
+        return "视频有音轨，但识别服务缺少本地语音模型，未生成记录。"
+    if any(token in reason for token in ("moov atom not found", "invalid data found when processing input")):
+        return "视频文件无法解码，可能尚未完整保存或已损坏，未生成记录。"
+    if "ffprobe" in reason and "not found" in reason:
+        return "识别服务缺少视频读取组件 FFprobe，未生成记录。"
     return "识别未完成，请检查视频和台账后重试"
 
 
@@ -725,7 +745,8 @@ def _process_task(db: SQLiteDatabase, task: dict) -> None:
         text = str(exc)
         if "OPERATOR_MISMATCH" in text:
             code = "OPERATOR_MISMATCH"
-        elif "超时" in text:
+            text = _task_error_text({"error_code": code, "error_message": text})
+        elif text.startswith("识别超过 ") or "超时" in text:
             code = "RECOGNITION_TIMEOUT"
         else:
             code = "RECOGNITION_FAILED"
@@ -771,9 +792,13 @@ def _save_result(db: SQLiteDatabase, task: dict, result, actor: dict) -> None:
             source=task["source"],
             collection_context=json.loads(task.get("collection_context") or "{}"),
         )
-    except Exception as exc:                    # noqa: BLE001
+    except ServiceError as exc:
+        tmodel.mark_failed(db, task_id, code="RECORD_CREATE_FAILED", message=exc.message[:500])
+        return
+    except Exception:                           # noqa: BLE001
+        logging.getLogger(__name__).exception("Record creation failed for task %s", task_id)
         tmodel.mark_failed(db, task_id, code="RECORD_CREATE_FAILED",
-                           message=str(exc)[:500])
+                           message="识别已完成，但保存时发生服务异常，未生成记录。请将任务号告知管理员。")
         return
 
     try:

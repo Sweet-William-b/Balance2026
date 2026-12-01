@@ -1392,6 +1392,11 @@ table.data td { vertical-align: middle; }
 
 /* 记录详情：测量表与条件/证据并列，结论只在页头强调一次。 */
 .record-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.records-export-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.records-filter-tools { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.filters:not([hidden]) + .records-filter-tools { margin-top: 12px; }
+.records-filter-tools .btn[aria-pressed="true"] { color: var(--primary); border-color: var(--primary); }
+.pdf-export-records { vertical-align: top; }
 .record-summary { padding: 12px 16px; }
 .record-summary .kv-grid { border: 0; background: transparent; }
 .record-summary .kv-grid > div { background: transparent; padding: 2px 10px; }

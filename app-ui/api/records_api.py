@@ -19,7 +19,7 @@ import job
 from services import balances as balances_service
 from services import verification as verification_service
 from services import measurement_review
-from services import pdf_archive
+from services import pdf_archive, pdf_exports
 from models import evidence
 from services.errors import NotFoundError
 import json
@@ -91,6 +91,18 @@ def archive_pdf(request):
 
 def download_pdf(request):
     return 200, {"ok": True, **pdf_archive.download(request.db, actor=request.actor, file_id=request.path_param("id"))}
+
+
+def export_pdf(request):
+    return 201, {"ok": True, **pdf_exports.export(
+        request.db, actor=request.actor, record_ids=request.get("recordIds"),
+        kind=request.get("kind"), client_ip=request.client_ip)}
+
+
+def export_history(request):
+    limit = max(1, min(request.q_int("limit", 50) or 50, 100))
+    offset = max(0, request.q_int("offset", 0) or 0)
+    return 200, {"ok": True, **pdf_archive.history(request.db, limit=limit, offset=offset)}
 
 
 def revision(request):

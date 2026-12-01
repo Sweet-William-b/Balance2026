@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from html import escape
 import json
 
@@ -18,7 +19,10 @@ from models import evidence
 from services import audit
 from services import verification as verification_service
 from services import measurement_review
-from services.errors import ConflictError, ForbiddenError
+from services.errors import ConflictError, ForbiddenError, ValidationError
+
+WEEKLY_COLUMNS = 5
+MAX_EXPORT_DATES = 7
 
 CALIBRATION_LABELS = {
     "auto": "自动触发",
@@ -37,9 +41,9 @@ def _num(value) -> str:
     if value is None or value == "":
         return ""
     try:
-        text = f"{float(value):.4f}".rstrip("0").rstrip(".")
-        return text or "0"
-    except (TypeError, ValueError):
+        text = format(Decimal(str(value)), "f")
+        return text.rstrip("0").rstrip(".") if "." in text else text
+    except (TypeError, ValueError, InvalidOperation):
         return escape(str(value))
 
 
@@ -76,12 +80,12 @@ def _datetime_dot(value) -> str:
 
 
 def _check(label: str, active: bool) -> str:
-    return f"{'□√' if active else '□'}{label}"
+    return f"{'☑' if active else '☐'}{label}"
 
 
 def _clean_check(value) -> str:
     # 模板这一行只列了“是”，异常情况由备注承担。
-    return "□√是" if value == "ok" else "□是"
+    return _check("是", value == "ok")
 
 
 def _inner_check(value) -> str:
@@ -106,23 +110,38 @@ def _method_check(value) -> str:
                         for key, label in CALIBRATION_LABELS.items())
 
 
-def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
-                        record_id: str, client_ip: str | None = None, log_export: bool = True) -> dict:
-    role = (actor or {}).get("role")
-    if role != "reviewer":
-        raise ForbiddenError("仅复核确认人员可以导出单日记录")
-
+def confirmed_export_data(db, *, actor, record_id):
+    if (actor or {}).get("role") != "reviewer":
+        raise ForbiddenError("仅复核确认人员可以导出正式记录")
     data = verification_service.get_record(db, record_id, actor=actor)
     record = data["record"]
     if record["status"] != "confirmed":
-        raise ConflictError("仅已确认记录可以导出单日记录")
-    measurement_review.validate_record(db, verification_service.vmodel.find(db, record_id), check_video=False)
+        raise ConflictError("仅已确认记录可以导出 PDF")
+    current = verification_service.vmodel.find(db, record_id)
+    if current["status"] != "confirmed" or current["version_no"] != record["versionNo"]:
+        raise ConflictError("记录版本已变化，请刷新后重新导出")
+    measurement_review.validate_record(db, current, check_video=False)
 
     revisions = evidence.revisions(db, record_id)
     saved = next((r for r in revisions if r["version_no"] == record["versionNo"]), None)
-    if saved:
-        data = json.loads(saved["payload"])
-        record = data["record"]
+    return json.loads(saved["payload"]) if saved else data
+
+
+def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
+                        record_id: str, client_ip: str | None = None, log_export: bool = True) -> dict:
+    data = confirmed_export_data(db, actor=actor, record_id=record_id)
+    payload = single_day_payload(data)
+    if log_export:
+        audit.record(
+            db, action="export", actor=actor, target_type="verification",
+            target_id=record_id,
+            detail=f"准备单日记录打印页 {data['record']['recordNo']}，PDF 保存和归档另行确认",
+            client_ip=client_ip)
+    return payload
+
+
+def single_day_payload(data):
+    record = data["record"]
     balance = (record.get("frozenContext") or {}).get("balance") or {}
     snapshot = record.get("snapshot") or {}
     groups = data.get("groups") or []
@@ -146,13 +165,6 @@ def build_print_payload(db: SQLiteDatabase, *, actor: dict | None,
 
     method = (balance or {}).get("internal_calibration_method")
     filename = f"{record['recordNo']}_v{record['versionNo']}_单日天平校验记录"
-    if log_export:
-        audit.record(
-            db, action="export", actor=actor, target_type="verification",
-            target_id=record_id,
-            detail=f"准备单日记录打印页 {record['recordNo']}；PDF 保存和归档另行确认",
-            client_ip=client_ip)
-
     return {
         "filename": filename,
         "record": record,
@@ -215,46 +227,67 @@ def build_weekly_print_payload(db: SQLiteDatabase, *, actor: dict | None,
         if len(unique_rows) == 5:
             break
     rows = sorted(unique_rows, key=lambda row: row.get("verified_on") or "")
-    data_columns = []
-    for row in rows:
-        detail = verification_service.get_record(db, row["id"], actor=actor)
-        item = detail["record"]
-        extra = item.get("extra") or {}
-        groups = detail.get("groups") or []
-        data_columns.append({
-            "id": item["id"],
-            "date": item.get("verifiedOn") or "",
-            "clean": _clean_check(extra.get("cleanliness")),
-            "level": _clean_check(extra.get("levelStatus")),
-            "inner": _inner_check(extra.get("innerCalibResult")),
-            "outer": _outer_check(extra.get("outerCalibResult")),
-            "remark": _text(item.get("remark") or ""),
-            "remark_bottom": _text(extra.get("abnormalNote") or ""),
-            "set_no": _text((item.get("weightSet") or {}).get("setNo") or ""),
-            "operator": _text((item.get("operator") or {}).get("name") or ""),
-            "reviewer": _text((item.get("reviewer") or {}).get("name") or ""),
-            "groups": groups,
-        })
-
-    balance = (selected.get("frozenContext") or {}).get("balance") or {}
-    snapshot = selected.get("snapshot") or {}
-
     filename = f"{record['recordNo']}_天平校验记录表"
     audit.record(
         db, action="export", actor=actor, target_type="verification",
         target_id=record_id, detail=f"导出六列校验记录表 {record['recordNo']}",
         client_ip=client_ip)
+    selected_rows = [verification_service.get_record(db, row["id"], actor=actor) for row in rows]
+    return {"filename": filename, "pages": weekly_pages(selected_rows)}
+
+
+def _weekly_column(data):
+    item = data["record"]
+    extra = item.get("extra") or {}
     return {
-        "filename": filename,
-        "record": record,
-        "balance": balance,
-        "snapshot": snapshot,
-        "columns": data_columns,
-        "template": record.get("template") or {},
+        "date": item.get("verifiedOn") or "",
+        "clean": _clean_check(extra.get("cleanliness")),
+        "level": _clean_check(extra.get("levelStatus")),
+        "inner": _inner_check(extra.get("innerCalibResult")),
+        "outer": _outer_check(extra.get("outerCalibResult")),
+        "remark": _text(item.get("remark")),
+        "remark_bottom": _text(extra.get("abnormalNote")),
+        "set_no": _text((item.get("weightSet") or {}).get("setNo")),
+        "operator": _text((item.get("operator") or {}).get("name")),
+        "reviewer": _text((item.get("reviewer") or {}).get("name")),
+        "groups": data["groups"],
     }
 
 
-def render_single_day_html(payload: dict) -> str:
+def weekly_pages(records):
+    pages = []
+    for data in records:
+        record = data["record"]
+        balance = (record.get("frozenContext") or {}).get("balance") or {}
+        snapshot = record.get("snapshot") or {}
+        device = balance.get("device_serial") or snapshot.get("device_serial") or record["balance"]["serialNo"]
+        key = (record.get("department"), device, balance.get("internal_calibration_method"),
+               snapshot.get("max_value_g"), snapshot.get("division_mg"), snapshot.get("tolerance_pct"))
+        if not pages or pages[-1]["key"] != key or len(pages[-1]["columns"]) == WEEKLY_COLUMNS:
+            pages.append({"key": key, "record": record, "device": device, "balance": balance,
+                          "snapshot": snapshot, "columns": []})
+        pages[-1]["columns"].append(_weekly_column(data))
+    return pages
+
+
+def selected_weekly_records(db, *, actor, record_ids):
+    if (not isinstance(record_ids, list) or not 1 <= len(record_ids) <= MAX_EXPORT_DATES
+            or any(not isinstance(value, str) or not value for value in record_ids)
+            or len(set(record_ids)) != len(record_ids)):
+        raise ValidationError("请选择 1 至 7 条不同的校验记录")
+    records = [confirmed_export_data(db, actor=actor, record_id=rid) for rid in record_ids]
+    if len({data["record"]["balance"]["id"] for data in records}) != 1:
+        raise ValidationError("多日导出只能选择同一台天平")
+    dates = {data["record"].get("verifiedOn") for data in records}
+    if None in dates or "" in dates or len(dates) != len(records):
+        raise ValidationError("每个校验日期只能选择一条记录")
+    return sorted(records, key=lambda data: data["record"]["verifiedOn"])
+
+
+_PRINT_SCRIPT = "<script>window.addEventListener('load', () => window.print());</script>"
+
+
+def render_single_day_html(payload: dict, *, auto_print: bool = True) -> str:
     record = payload["record"]
     balance = payload["balance"]
     snapshot = payload["snapshot"]
@@ -394,23 +427,16 @@ tr {{ page-break-inside: avoid; }}
   {"".join(rendered)}
   <tr style="height:36pt"><td colspan="2" class="note">注：出现异常时应在备注栏准确记录，必要时及时报修。</td></tr>
 </table>
-<script>
-window.addEventListener('load', function () {{
-  document.title = {filename!r};
-  window.print();
-}});
-</script>
+{_PRINT_SCRIPT if auto_print else ""}
 </body>
 </html>"""
 
 
-def render_weekly_html(payload: dict) -> str:
-    """六列 Excel「每周天平校验统计记录」版式。"""
+def _weekly_table(payload: dict) -> str:
     record = payload["record"]
     balance = payload["balance"]
     snapshot = payload["snapshot"]
     columns = payload["columns"]
-    filename = payload["filename"]
     # 每周 Sheet 第 1..39 行行高。
     heights = [
         34.5, 21.0, 21.75, 23.0, 23.0, 23.0, 23.0, 23.0, 34.5, 22.0,
@@ -446,7 +472,7 @@ def render_weekly_html(payload: dict) -> str:
         return items[item_index].get(field)
 
     def label_row(row_index, label, values, *, label_cls="label"):
-        height = heights[row_index - 1]
+        height = heights[row_index - 1] * .72
         tds = [f'<td class="{label_cls}">{_text(label)}</td>']
         for value in values:
             tds.append(f'<td class="value">{blank(value)}</td>')
@@ -459,7 +485,7 @@ def render_weekly_html(payload: dict) -> str:
         tolerance = snapshot.get("tolerance_pct")
         tol_text = _num(tolerance) if tolerance is not None else ""
         limit_label = f"限度(1±{tol_text}%)L{letter}" if tol_text else f"限度L{letter}"
-        for i in range(5):
+        for i in range(WEEKLY_COLUMNS):
             g = group(i, group_index)
             nominal = g.get("nominalG")
             nominals.append(f"{_num(nominal)}g" if nominal is not None else "")
@@ -477,19 +503,19 @@ def render_weekly_html(payload: dict) -> str:
                 f"测量示值(I{letter}-{repeat + 1})",
                 [(_text(item(i, group_index, repeat, "rawDisplayValue")) +
                   ' ' + _text(item(i, group_index, repeat, "rawDisplayUnit")) +
-                  ' (' + _text(verification_service.format_measured_g(
+                  '<br>(' + _text(verification_service.format_measured_g(
                       item(i, group_index, repeat, "normalizedG"))) +
                   ' g, ' + _text(item(i, group_index, repeat, "judgementLabel")) + ')')
                  if item(i, group_index, repeat, "rawDisplayValue") is not None
-                 else "" for i in range(5)]))
+                 else "" for i in range(WEEKLY_COLUMNS)]))
             rows.append(label_row(
                 row_index + 3 + repeat * 2,
                 f"测量时间(I{letter}-{repeat + 1})",
                 [_datetime_dot(item(i, group_index, repeat, "measuredAt"))
-                 for i in range(5)]))
+                 for i in range(WEEKLY_COLUMNS)]))
         return "".join(rows)
 
-    device = _text(balance.get("device_serial") or "")
+    device = _text(payload["device"])
     max_g = _num(snapshot.get("max_value_g"))
     div_mg = _num(snapshot.get("division_mg"))
     method = _method_check(balance.get("internal_calibration_method"))
@@ -505,17 +531,15 @@ def render_weekly_html(payload: dict) -> str:
     reviewers = [col_value(i, "reviewer") for i in range(5)]
 
     rows = []
-    rows.append('<tr style="height:34.5pt"><td colspan="6" class="blank"></td></tr>')
-    rows.append(f'<tr style="height:21pt"><td colspan="6" class="title">'
-                f'{_text((payload.get("template") or {}).get("title") or "电子天平日常校验记录表")}'
-                f'</td></tr>')
+    rows.append('<tr style="height:24.84pt"><td colspan="4" class="blank"></td><td colspan="2" class="blank"></td></tr>')
+    rows.append('<tr style="height:15.12pt"><td colspan="6" class="title">电子天平日常校验记录表</td></tr>')
     rows.append(
-        '<tr style="height:21.75pt">'
+        '<tr style="height:15.66pt">'
         f'<td class="label">科 室</td><td class="value">{_text(record.get("department"))}</td>'
         f'<td class="label">天平唯一号</td><td class="value">{device}</td>'
         f'<td class="label">Max(g)</td><td class="value">{max_g}</td></tr>')
     rows.append(
-        '<tr style="height:23pt">'
+        '<tr style="height:16.56pt">'
         f'<td class="label">d(mg)</td><td class="value">{div_mg}</td>'
         '<td class="label">内部校正方式：</td>'
         f'<td class="value" colspan="3">{method}</td></tr>')
@@ -533,41 +557,39 @@ def render_weekly_html(payload: dict) -> str:
     rows.append(label_row(37, "校验人员签名", operators))
     rows.append(label_row(38, "复核确认人签名", reviewers))
     rows.append(
-        f'<tr style="height:{heights[38]:g}pt"><td colspan="6" class="note">'
+        f'<tr style="height:{heights[38] * .72:g}pt"><td colspan="6" class="note">'
         '注：出现异常时应在备注栏准确记录，必要时及时报修。</td></tr>')
+    return ('<table class="weekly-page"><colgroup><col class="label-col">'
+            + '<col>' * WEEKLY_COLUMNS + '</colgroup>' + "".join(rows) + '</table>')
 
+
+def render_weekly_html(payload: dict, *, auto_print: bool = True) -> str:
+    """按 Excel 的五个日期栏出页，保留每一页完整表头和签名栏。"""
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>{_text(filename)}</title>
+<title>{_text(payload["filename"])}</title>
 <style>
-@page {{ size: A4 landscape; margin: 0.75in 0.7in 0.75in 0.7in; }}
+@page {{ size: A4 portrait; margin: 0.75in 0.7in 0.75in 0.7in; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: #fff; color: #000; }}
-body {{ font-family: "SimSun", "宋体", "Microsoft YaHei", sans-serif; font-size: 11pt; }}
+body {{ font-family: "SimSun", "宋体", "Microsoft YaHei", sans-serif; font-size: 8pt; }}
 table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
-col.col {{ width: 16.6667%; }}
-td {{ border: 1px solid #000; padding: 0 1mm; vertical-align: middle; line-height: 1.12; }}
+col.label-col {{ width: 15.18%; }}
+.weekly-page + .weekly-page {{ break-before: page; }}
+td {{ border: 0.75px solid #000; padding: 0 0.7mm; vertical-align: middle; line-height: 1.1; }}
 td.label {{ text-align: center; font-family: Arial, "SimSun", "宋体", sans-serif; }}
 td.value {{ text-align: center; font-family: "SimSun", "宋体", serif; white-space: normal; word-break: break-all; }}
-td.title {{ border: none; text-align: center; vertical-align: middle; font-family: Arial, "SimSun", "宋体", sans-serif; font-size: 16pt; font-weight: 700; letter-spacing: 1px; }}
-td.note {{ border: none; text-align: left; vertical-align: middle; font-size: 12pt; font-family: "SimSun", "宋体", serif; }}
+td.title {{ border: none; text-align: center; vertical-align: middle; font-family: Arial, "SimSun", "宋体", sans-serif; font-size: 14pt; font-weight: 700; letter-spacing: 1px; }}
+td.note {{ border: none; text-align: left; vertical-align: middle; font-size: 8pt; font-family: "SimSun", "宋体", serif; }}
 td.blank {{ border: none; }}
 tr {{ page-break-inside: avoid; }}
 </style>
 </head>
 <body>
-<table>
-  <colgroup>{"<col class='col'>" * 6}</colgroup>
-  {"".join(rows)}
-</table>
-<script>
-window.addEventListener('load', function () {{
-  document.title = {filename!r};
-  window.print();
-}});
-</script>
+{"".join(_weekly_table(page) for page in payload["pages"])}
+{_PRINT_SCRIPT if auto_print else ""}
 </body>
 </html>"""
 

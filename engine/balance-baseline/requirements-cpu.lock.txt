@@ -56,6 +56,7 @@ python-bidi==0.6.11
 python-dateutil==2.9.0.post0
 pytz==2026.5
 requests==2.34.2
+reportlab==4.4.10
 ruamel.yaml==0.19.1
 safetensors==0.8.0
 shapely==2.1.2
