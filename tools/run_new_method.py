@@ -1,4 +1,4 @@
-"""Run the experimental CPU preset through the existing recognition CLI."""
+"""Run the production CPU preset through the existing recognition CLI."""
 import argparse
 import os
 from pathlib import Path
@@ -20,7 +20,6 @@ def main():
         parser.error(f"video does not exist: {video}")
 
     from release_common import model_paths
-    import yaml
 
     for path in model_paths(ROOT):
         if not path.is_file() or (
@@ -37,14 +36,9 @@ def main():
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    config = yaml.safe_load((ENGINE / "config/default.yaml").read_text(encoding="utf-8"))
-    config["video"]["experimental_audio_windows"] = True
-    config["ocr"]["experimental_screen_tracking"] = True
-    config_path = output / "new-method.yaml"
-    config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
     return subprocess.run(
         [sys.executable, "-X", "utf8", "-u", str(ENGINE / "main.py"),
-         "--video", str(video), "--output", str(output), "--config", str(config_path), "--device", "cpu"],
+         "--video", str(video), "--output", str(output), "--device", "cpu"],
         cwd=ENGINE, env=env,
     ).returncode
 

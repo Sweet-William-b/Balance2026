@@ -77,8 +77,11 @@ def parse_events(segments, merge_gap_seconds=1.5, min_duration_seconds=0.5):
                     gap_seconds = max(gap_seconds, gap)
             if aligned[-1]["end"] - aligned[0]["start"] < min_duration_seconds:
                 continue
-            weight = chinese_number(match["weight"])
-            index = chinese_number(match["index"])
+            try:
+                weight = chinese_number(match["weight"])
+                index = chinese_number(match["index"])
+            except (ValueError, KeyError):
+                continue
             if index < 1 or not index.is_integer():
                 continue
             unit = "mg" if match["unit"].lower() in ("毫克", "mg") else "g"

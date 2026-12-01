@@ -1,0 +1,21 @@
+# CPU overrides validated by the 14-video regression. Applied to default.yaml
+# only when the caller does not supply an explicit --config.
+video:
+  experimental_audio_windows: true
+  audio_ocr_before_seconds: 8.0
+  audio_ocr_after_seconds: 12.0
+  fixed_range_triplets: true
+  silent_tracked_global_interval_seconds: 15.0
+ocr:
+  experimental_screen_tracking: true
+  experimental_display_recovery: true
+  experimental_screen_profiles: true
+locator:
+  require_display_evidence: true
+stability:
+  range_min_current_unit_samples: 2
+  silent_eof_min_seconds: 1.8
+matching:
+  confirmation_grace_seconds: 4.0
+  speech_display_alignment_seconds: 0.8
+  track_gray_unit_confirmation: true

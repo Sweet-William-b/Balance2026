@@ -15,6 +15,8 @@ CLOCK = re.compile(rf"(?P<period>上午|下午|晚上|中午|凌晨|早上)?\s*"
 COLON_CLOCK = re.compile(r"(?P<period>上午|下午|晚上|中午|凌晨|早上)?(?<!\d)(?P<hour>\d{1,2}):(?P<minute>\d{2})(?::(?P<second>\d{2}))?(?!\d)")
 TIME_TAGS = {"creation_time", "com.apple.quicktime.creationdate", "recording_time", "date", "datetime"}
 PRECISION_SECONDS = {"second": 1, "minute": 60, "hour": 3600}
+DEFAULT_OPENING_YEARS = (2026, 2027)
+OPENING_YEAR_OUT_OF_RANGE = "opening_spoken_year_out_of_range"
 
 
 def integer(text):
@@ -26,6 +28,7 @@ def integer(text):
 def opening_candidates(segments, config, timezone):
     # Use word times: one Whisper segment can span most of the video.
     limit = config.get("opening_seconds", 30)
+    allowed_years = config.get("opening_allowed_years", DEFAULT_OPENING_YEARS)
     blocks = []
     for segment in segments:
         if segment.get("words"):
@@ -63,6 +66,8 @@ def opening_candidates(segments, config, timezone):
                              asr_min_probability=min((t["probability"] for t in involved
                                                       if t.get("probability") is not None), default=None))
             try:
+                if day_match and integer(day_match["year"]) not in allowed_years:
+                    raise ValueError(OPENING_YEAR_OUT_OF_RANGE)
                 calendar = date(*(integer(day_match[k]) for k in ("year", "month", "day"))) if day_match else None
                 candidate["date"] = calendar.isoformat() if calendar else None
                 if clock_match:
@@ -136,6 +141,12 @@ def resolve_time_origin(meta, segments, config=None):
     complete = [c for c in valid if c["datetime"]]
     origin = dict(status="missing", video_start=None, calendar_date=None, source=None,
                   precision=None, timezone=str(timezone), candidates=candidates, warnings=[])
+    spoken_dates = {c["date"] for c in candidates if c["source"] == "opening_speech" and c["date"]}
+    rejected_spoken_year = any(c["error"] == OPENING_YEAR_OUT_OF_RANGE for c in candidates)
+    origin["opening_spoken_date"] = next(iter(spoken_dates)) if len(spoken_dates) == 1 else None
+    origin["opening_spoken_date_status"] = ("observed" if len(spoken_dates) == 1 else
+                                            "conflict" if spoken_dates else
+                                            "out_of_range" if rejected_spoken_year else "missing")
     if complete:
         # Full spoken calendar+clock wins only when the other evidence agrees.
         chosen = complete[0]
@@ -179,6 +190,8 @@ def resolve_time_origin(meta, segments, config=None):
         origin["warnings"].append("recording_datetime_not_found")
     if any(c.get("asr_min_probability") is not None and c["asr_min_probability"] < .5 for c in valid):
         origin["warnings"].append("opening_time_asr_low_confidence")
+    if rejected_spoken_year:
+        origin["warnings"].append(OPENING_YEAR_OUT_OF_RANGE)
     return origin
 
 

@@ -1,5 +1,9 @@
 """Geometry/preprocessing policy; never derives a displayed numerical value."""
 
+import re
+
+from .reading_parser import box_union
+
 
 def compact_proposal(reading, config):
     box = reading["number_bbox"]
@@ -48,3 +52,57 @@ def attach_variant_unit(reading, alternative, source_scale, target_scale, minimu
     if iou(reading["number_bbox"], projected["number_bbox"]) < minimum_iou:
         return reading
     return attach_current_unit(reading, projected)
+
+
+def extend_display_line(box, items):
+    """Include aligned OCR fragments in the next crop, without joining their text."""
+    height = box[3]-box[1]
+    center = (box[1]+box[3])/2
+    fragments = []
+    for item in items:
+        text = item.get("original_ocr_text", item["text"]).strip()
+        left, top, right, bottom = item["bbox"]
+        if (re.fullmatch(r"[+\-]?[0-9OIl.,]+", text) and any(ch.isdigit() for ch in text)
+                and .55*height <= bottom-top <= 1.45*height
+                and abs((top+bottom)/2-center) <= .35*height):
+            fragments.append((max(box[0]-right, left-box[2], 0), item["bbox"]))
+    for _, candidate in sorted(fragments):
+        if max(box[0]-candidate[2], candidate[0]-box[2], 0) <= .65*height:
+            box = box_union(box, candidate)
+    return box
+
+
+def color_display_unstable(frame, number_box):
+    """Recognize the hollow unstable marker below a blue display header."""
+    import cv2
+    import numpy as np
+
+    left, top, right, bottom = number_box
+    height = bottom-top
+    if height < 18:
+        return False
+    header = frame[max(0, int(top-.8*height)):max(0, int(top-.12*height)),
+                   max(0, int(left)):min(frame.shape[1], int(right))]
+    marker = frame[max(0, int(top-.12*height)):min(frame.shape[0], int(top+.65*height)),
+                   max(0, int(left-2.3*height)):max(0, int(left-.15*height))]
+    if not header.size or not marker.size:
+        return False
+    hsv = cv2.cvtColor(header, cv2.COLOR_BGR2HSV)
+    if np.mean((hsv[:, :, 0] >= 90) & (hsv[:, :, 0] <= 140) & (hsv[:, :, 1] >= 80)) < .25:
+        return False
+    gray = cv2.cvtColor(marker, cv2.COLOR_BGR2GRAY)
+    mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+    contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if hierarchy is None:
+        return False
+    for contour, links in zip(contours, hierarchy[0]):
+        if links[2] < 0:
+            continue
+        _, _, width, h = cv2.boundingRect(contour)
+        if not (.16*height <= h <= .44*height and .7*h <= width <= 1.35*h):
+            continue
+        area = cv2.contourArea(contour)
+        hole = cv2.contourArea(contours[links[2]])
+        if area and .15 <= hole/area <= .7:
+            return True
+    return False
