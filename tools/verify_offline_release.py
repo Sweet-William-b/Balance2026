@@ -116,16 +116,33 @@ def main() -> int:
         check('initial_account_login', True)
         with sqlite3.connect(db / 'balance.db') as connection:
             records = connection.execute('SELECT COUNT(*) FROM verification').fetchone()[0]
+            accounts = connection.execute(
+                'SELECT login_name, role FROM user_account WHERE status = ? ORDER BY login_name',
+                ('active',)).fetchall()
+            templates = connection.execute(
+                'SELECT code, status, current_version FROM record_template').fetchall()
+            balance, = connection.execute(
+                'SELECT id FROM balance WHERE serial_no = ?', ('F001',)).fetchone()
+            weights, = connection.execute(
+                'SELECT id FROM weight_set WHERE set_no = ?', ('FM-5',)).fetchone()
+        check('initial_accounts_active', accounts == [
+            ('admin', 'admin'), ('operator', 'operator'), ('operator2', 'operator'),
+            ('reviewer', 'reviewer')], actual=accounts)
+        check('default_template_exists_before_opening_settings',
+              templates == [('default', 'active', 1)], actual=templates)
         check('no_personal_or_demo_records', records == 0, count=records)
         check('root_http_200', client.open(f'http://127.0.0.1:{port}/', timeout=15).status == 200)
+        balances = {item['name']: item for item in call('/api/v1/balances')['items']}
+        weight_sets = call('/api/v1/weight-sets')['items']
+        expected = {'F001': [200, 50, 10], 'F002': [100, 20, 2], 'F003': [100, 50, 20]}
+        check('initial_balances_available_on_mobile',
+              {name: item['used_nominals_g'] for name, item in balances.items()} == expected
+              and all(item['default_weight_set_id'] == weights for item in balances.values()),
+              balances=balances)
+        check('initial_weight_set_available_on_mobile',
+              len(weight_sets) == 1 and weight_sets[0]['name'] == 'FM-5'
+              and weight_sets[0]['nominals_g'] == [200, 100, 50, 20, 10, 2], weight_sets=weight_sets)
         if args.sample:
-            seed = subprocess.run([str(py), '-I', '-B', '-X', 'utf8', '-m', 'db.seed_demo'],
-                                  env={**env, 'BALANCE_DATA_DIR': str(db)}, cwd=out,
-                                  capture_output=True, encoding='utf-8', errors='replace', timeout=45)
-            check('isolated_test_catalog_seed', seed.returncode == 0)
-            with sqlite3.connect(db / 'balance.db') as connection:
-                balance = connection.execute('SELECT id FROM balance LIMIT 1').fetchone()[0]
-                weights = connection.execute('SELECT id FROM weight_set LIMIT 1').fetchone()[0]
             task = call('/api/v1/tasks/local', {'client_request_id': 'release-'+uuid.uuid4().hex,
                 'balance_id': balance, 'weight_set_id': weights, 'department': 'RELEASE QA',
                 'video_path': str(args.sample.resolve())})

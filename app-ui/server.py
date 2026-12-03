@@ -44,6 +44,7 @@ from api import routes as api_routes
 from api import v1 as api_v1
 from api.request import Request
 from db import DatabaseError, bootstrap, get_db, set_db
+from db.init_ledger import init_ledger
 from services import accounts as accounts_service
 from services import auth as auth_service
 from services import media as media_service
@@ -51,6 +52,7 @@ from services import record_print
 from services import video_preview
 from services import security
 from services import tasks as tasks_service
+from services import templates as template_service
 from services.errors import RequestFormatError, ServiceError
 
 HERE = Path(__file__).resolve().parent
@@ -541,6 +543,7 @@ def main(argv=None) -> int:
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"监听地址（默认 {DEFAULT_HOST}）")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"端口（默认 {DEFAULT_PORT}）")
     parser.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
+    parser.add_argument("--init-ledger", action="store_true", help="为全新离线库创建初始台账与模板")
     args = parser.parse_args(argv)
 
     index = UI_DIR / "index.html"
@@ -565,9 +568,15 @@ def main(argv=None) -> int:
 
     # 内置初始账户：只在库里一个账户都没有时才创建（幂等，每次启动都会调用）
     try:
-        seeded = accounts_service.seed_initial_accounts(db)
-    except DatabaseError as exc:
-        print(f"内置账户创建失败：{exc}", file=sys.stderr)
+        with db.transaction():
+            seeded = accounts_service.seed_initial_accounts(db)
+            if args.init_ledger and seeded and not db.scalar(
+                "SELECT EXISTS(SELECT 1 FROM balance UNION ALL SELECT 1 FROM weight_set)"
+            ):
+                init_ledger(db)
+                template_service.ensure_default(db)
+    except (DatabaseError, ServiceError) as exc:
+        print(f"初始数据创建失败：{exc}", file=sys.stderr)
         return 4
 
     try:

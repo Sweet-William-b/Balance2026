@@ -127,7 +127,7 @@ def main() -> int:
     app = ROOT / 'app-ui'
     sys.path.insert(0, str(app))
     os.chdir(app)
-    sys.argv = [str(app / 'server.py'), '--host', host, '--port', str(args.port)]
+    sys.argv = [str(app / 'server.py'), '--host', host, '--port', str(args.port), '--init-ledger']
     runpy.run_path(str(app / 'server.py'), run_name='__main__')
     return 0
 
