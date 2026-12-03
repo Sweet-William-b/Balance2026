@@ -23,6 +23,7 @@ P1   认证与权限（当前）：登录、会话、三类角色、人员管理
 from __future__ import annotations
 
 import argparse
+import errno
 from html import escape
 import ipaddress
 import socket
@@ -72,6 +73,14 @@ class BalanceHTTPServer(ThreadingHTTPServer):
     def server_bind(self):
         if sys.platform == "win32":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            host, port = self.server_address
+            if port and host in ("127.0.0.1", "0.0.0.0", "localhost", ""):
+                # Older packages did not bind exclusively. Check a preexisting
+                # loopback-reachable listener before trying the exclusive bind.
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.5)
+                    if probe.connect_ex(("127.0.0.1", port)) == 0:
+                        raise OSError(errno.EADDRINUSE, "127.0.0.1 已有服务在监听")
         super().server_bind()
 
 
