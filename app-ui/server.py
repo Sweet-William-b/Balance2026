@@ -31,6 +31,7 @@ import os
 import posixpath
 import re
 import sys
+import threading
 import traceback
 import uuid
 import webbrowser
@@ -61,6 +62,18 @@ RUNS_DIR = job.RUNS_DIR
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
+
+
+class BalanceHTTPServer(ThreadingHTTPServer):
+    # Winsock SO_REUSEADDR allows a wildcard and loopback socket to listen
+    # concurrently. The browser may then reach the wrong Balance instance.
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
 
 def _pairing_address(value: str) -> bool:
     try:
@@ -527,7 +540,9 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self) -> None:
         # 登录页/脚本/样式改了以后，避免浏览器继续拿旧缓存看不到新功能。
         path = urlparse(self.path).path
-        if path.endswith((".html", ".js", ".css")):
+        if path == "/phone-connect":
+            self.send_header("Cache-Control", "no-store")
+        elif path.endswith((".html", ".js", ".css")):
             self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
@@ -551,6 +566,18 @@ def main(argv=None) -> int:
         print(f"找不到界面文件：{index}", file=sys.stderr)
         return 2
 
+    try:
+        server = BalanceHTTPServer((args.host, args.port), Handler)
+    except OSError as exc:
+        print(f"无法监听端口 {args.port}。请关闭先前的启动窗口或处理占用端口的程序，再启动所需模式。", file=sys.stderr)
+        print(str(exc), file=sys.stderr)
+        return 3
+
+    with server:
+        return serve(server, open_browser=args.open, init_initial_ledger=args.init_ledger)
+
+
+def serve(server: BalanceHTTPServer, *, open_browser: bool, init_initial_ledger: bool) -> int:
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
     # 建库 / 升级。已有数据库且结构有变化时会自动先备份。
@@ -570,7 +597,7 @@ def main(argv=None) -> int:
     try:
         with db.transaction():
             seeded = accounts_service.seed_initial_accounts(db)
-            if args.init_ledger and seeded and not db.scalar(
+            if init_initial_ledger and seeded and not db.scalar(
                 "SELECT EXISTS(SELECT 1 FROM balance UNION ALL SELECT 1 FROM weight_set)"
             ):
                 init_ledger(db)
@@ -579,15 +606,12 @@ def main(argv=None) -> int:
         print(f"初始数据创建失败：{exc}", file=sys.stderr)
         return 4
 
-    try:
-        server = ThreadingHTTPServer((args.host, args.port), Handler)
-    except OSError as exc:
-        print(f"无法监听 {args.host}:{args.port} —— {exc}", file=sys.stderr)
-        print(f"换一个端口试试：python server.py --port {args.port + 1}", file=sys.stderr)
-        return 3
-
-    url = f"http://{args.host}:{server.server_port}/"
-    print(f"界面地址：{url}")
+    host, port = server.server_address
+    browser_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    url = f"http://{browser_host}:{port}/"
+    print(f"电脑访问：{url}", flush=True)
+    if host not in LOCAL_ADDRESSES:
+        print(f"手机连接：{url}phone-connect", flush=True)
     print(f"数据库　：{info['path']}（结构版本 {info['version']}）")
     # ★ 这一行是故意打出来的：文件选择对话框会用 %USERPROFILE% 下的
     #   外壳文件夹（Desktop 等）填左侧导航栏 —— 如果这个值被改到了别处，
@@ -605,11 +629,11 @@ def main(argv=None) -> int:
         tasks_service.start_worker(db)
     else:
         print("识别任务工作线程：已禁用（BALANCE_TASK_WORKER=0）")
-    if args.host not in LOCAL_ADDRESSES:
-        print(f"⚠ 正在监听 {args.host} —— 同网段都可访问，而本服务没有 TLS。", file=sys.stderr)
+    if host not in LOCAL_ADDRESSES:
+        print(f"⚠ 正在监听 {host} —— 同网段都可访问，而本服务没有 TLS。", file=sys.stderr)
     print("停止服务：Ctrl+C")
-    if args.open:
-        webbrowser.open(url)
+    if open_browser:
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
 
     try:
         server.serve_forever()
@@ -617,7 +641,6 @@ def main(argv=None) -> int:
         print("\n已停止。")
     finally:
         tasks_service.stop_worker()
-        server.server_close()
         try:
             db.close_all()
         except Exception:                        # noqa: BLE001

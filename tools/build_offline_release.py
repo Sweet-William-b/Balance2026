@@ -16,6 +16,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 from release_common import OCR_MODELS, digest, missing_assets, verify_manifest
@@ -26,6 +27,7 @@ PACKAGING_FILES = ('Start-Web.cmd', 'Start-LAN.cmd', 'tools/release_common.py',
                    'tools/engine_cache.py',
                    'tools/runtime_probe.py', 'tools/offline_launcher.py',
                    'tools/build_offline_release.py', 'tools/verify_offline_release.py',
+                   'tools/release_bootstrap.ps1',
                    'tools/test_offline_packaging.py',
                    'engine/balance-baseline/src/cpu_affinity.py',
                    'engine/balance-baseline/src/screen_tracker.py',
@@ -50,7 +52,8 @@ def excluded(name: str) -> bool:
     if p.parts[0] == 'video' or any(name.startswith(prefix) for prefix in (
             'app-ui/data/', 'app-ui/runs/', 'app-ui/.cache/', 'engine/.cache/',
             'engine/outputs/', 'engine/balance-baseline/models/',
-            'recognition-api/.cache/', 'tools/ffmpeg/', 'release/')):
+            'recognition-api/.cache/', 'tools/ffmpeg/', 'release/',
+            'mobile_app/tools/fixtures/')):
         return True
     return p.suffix.lower() in ('.db', '.log', '.pyc', '.pyo', '.apk') or name.endswith(('.db-wal', '.db-shm'))
 
@@ -119,16 +122,38 @@ def archive(root: Path) -> Path:
     target = root.with_suffix('.zip')
     if target.exists():
         raise FileExistsError(target)
-    print('Writing ZIP ...', flush=True)
-    # Only manifest-covered files enter the archive. QA caches, logs and any
-    # untracked files created after assembly are never silently shipped.
+    print('Writing client ZIP ...', flush=True)
     manifest = json.loads((root / 'release-manifest.json').read_text('utf-8'))
-    with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:
-        for name in sorted([item['path'] for item in manifest['files']] + ['release-manifest.json']):
-            p, rel = root / name, Path(name)
-            # Keep the inner directory short to avoid Explorer extraction paths
-            # growing twice with the versioned ZIP filename.
-            z.write(p, (Path('Balance2026') / rel).as_posix())
+    names = [item['path'] for item in manifest['files']] + ['release-manifest.json']
+    apk = manifest['runtime']['apk']['path']
+    # Explorer only extracts these short names. The bootstrap expands the
+    # portable runtime into a short, writable directory before running Python.
+    with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
+        payload = Path(scratch) / 'app.zip'
+        with zipfile.ZipFile(payload, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            for name in sorted(names):
+                if name != apk:
+                    z.write(root / name, name)
+        build_info = {'sha256': digest(payload), 'apk': apk,
+                      'apk_sha256': manifest['runtime']['apk']['sha256'],
+                      'max_relative_path': max(map(len, names))}
+        with zipfile.ZipFile(target, 'x') as z:
+            z.write(payload, 'app.zip')
+            z.write(root / apk, apk, compress_type=zipfile.ZIP_DEFLATED)
+            z.write(root / '部署说明.md', '部署说明.md')
+            boot = (root / 'tools/release_bootstrap.ps1').read_text('utf-8-sig')
+            z.writestr('boot.ps1', boot.encode('utf-8-sig'))
+            z.writestr('build.json', json.dumps(build_info))
+            for name, mode in (('启动.cmd', 'Web'), ('Start-Web.cmd', 'Web'), ('Start-LAN.cmd', 'LAN')):
+                script = (
+                    '@echo off\r\nsetlocal\r\n'
+                    '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
+                    f'-NoProfile -ExecutionPolicy Bypass -File "%~dp0boot.ps1" {mode} %*\r\n'
+                    'set "BALANCE_CODE=%ERRORLEVEL%"\r\n'
+                    'if not "%BALANCE_CODE%"=="0" if not defined BALANCE_NO_PAUSE pause\r\n'
+                    'exit /b %BALANCE_CODE%\r\n'
+                )
+                z.writestr(name, script)
     checksum = digest(target)
     target.with_suffix('.zip.sha256').write_text(f'{checksum}  {target.name}\n', encoding='ascii')
     return target

@@ -7,14 +7,9 @@ import json
 import os
 from pathlib import Path
 import runpy
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
-import time
-import urllib.request
-import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_common import missing_assets, verify_manifest
@@ -71,27 +66,6 @@ def preflight(root: Path, data_dir: Path, *, full: bool = False) -> None:
         raise RuntimeError(f'内置依赖无法加载：{detail}')
 
 
-def port_busy(host: str, port: int) -> bool:
-    with socket.socket() as probe:
-        try:
-            probe.bind((host, port))
-            return False
-        except OSError:
-            return True
-
-
-def browser_when_ready(port: int) -> None:
-    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for _ in range(80):
-        try:
-            with client.open(f'http://127.0.0.1:{port}/api/health', timeout=1) as response:
-                if response.status == 200:
-                    webbrowser.open(f'http://127.0.0.1:{port}/')
-                    return
-        except OSError:
-            time.sleep(.25)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description='电子天平离线部署包：检查内置资源并启动网页服务')
     parser.add_argument('--port', '-Port', type=int, default=8770)
@@ -101,7 +75,8 @@ def main() -> int:
     parser.add_argument('-Open', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--check', action='store_true', help='只检查，不启动服务')
     parser.add_argument('--verify', action='store_true', help='逐文件校验 SHA-256')
-    parser.add_argument('--data-dir', type=Path, default=ROOT / 'app-ui/data')
+    parser.add_argument('--data-dir', type=Path,
+                        default=Path(os.environ.get('BALANCE_DATA_DIR', ROOT / 'app-ui/data')))
     parser.add_argument('--engine-cache', type=Path, help='中文解压路径所需的可写英文缓存目录')
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
@@ -116,20 +91,14 @@ def main() -> int:
     print('离线运行环境检查通过。', flush=True)
     if args.check:
         return 0
-    if port_busy(host, args.port):
-        raise RuntimeError(f'端口 {args.port} 已被占用，请使用 --port {args.port + 1}，或先停止原服务')
-    print(f'电脑访问：http://127.0.0.1:{args.port}/', flush=True)
-    if host == '0.0.0.0':
-        print(f'手机访问：http://电脑局域网IP:{args.port}/；请保持同一局域网。', flush=True)
-    print(f'数据目录：{args.data_dir.resolve()}\n停止服务：在本窗口按 Ctrl+C。', flush=True)
-    if not args.no_open:
-        threading.Thread(target=browser_when_ready, args=(args.port,), daemon=True).start()
     app = ROOT / 'app-ui'
     sys.path.insert(0, str(app))
     os.chdir(app)
-    sys.argv = [str(app / 'server.py'), '--host', host, '--port', str(args.port), '--init-ledger']
-    runpy.run_path(str(app / 'server.py'), run_name='__main__')
-    return 0
+    server_args = ['--host', host, '--port', str(args.port), '--init-ledger']
+    if not args.no_open:
+        server_args.append('--open')
+    serve = runpy.run_path(str(app / 'server.py'))['main']
+    return serve(server_args)
 
 
 if __name__ == '__main__':
