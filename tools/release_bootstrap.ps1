@@ -14,6 +14,17 @@ function Get-InstallLock([string]$path) {
     } while ($true)
 }
 
+function Get-Sha256([string]$path) {
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try {
+        return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $stream.Dispose()
+        $algorithm.Dispose()
+    }
+}
+
 try {
     if ($mode -notin @('Web', 'LAN')) { throw '请选择启动.cmd 或 Start-LAN.cmd。' }
     $info = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build.json') -Raw | ConvertFrom-Json
@@ -53,8 +64,7 @@ try {
         $runtime = Join-Path $root $version
         if (!(Test-Path -LiteralPath (Join-Path $runtime 'release-manifest.json') -PathType Leaf)) {
             Write-Host "正在安装内置运行环境，目标目录 $runtime"
-            if ((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -ne $info.sha256 -or
-                (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $info.apk_sha256) {
+            if ((Get-Sha256 $payload) -ne $info.sha256 -or (Get-Sha256 $apk) -ne $info.apk_sha256) {
                 throw '离线包内容校验失败。请重新复制或解压发布 ZIP。'
             }
             Add-Type -AssemblyName System.IO.Compression.FileSystem
