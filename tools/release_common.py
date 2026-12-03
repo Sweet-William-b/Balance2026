@@ -7,7 +7,8 @@ from pathlib import Path
 
 OCR_MODELS = ('PP-OCRv5_mobile_det', 'PP-OCRv5_mobile_rec', 'en_PP-OCRv3_mobile_rec')
 WHISPER_FILES = ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt')
-RUNTIME_MODULES = ('paddle', 'paddleocr', 'faster_whisper', 'cv2', 'yaml', 'pypdfium2', 'tkinter')
+RUNTIME_MODULES = ('paddle', 'paddleocr', 'faster_whisper', 'cv2', 'yaml',
+                   'pypdfium2', 'tkinter', 'segno')
 
 
 def digest(path: Path) -> str:

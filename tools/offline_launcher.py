@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_common import missing_assets, verify_manifest
+from release_common import RUNTIME_MODULES, missing_assets, verify_manifest
 from engine_cache import prepare_engine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +54,7 @@ def preflight(root: Path, data_dir: Path, *, full: bool = False) -> None:
     for tool in ('ffmpeg', 'ffprobe'):
         subprocess.run([str(root / f'tools/ffmpeg/{tool}.exe'), '-version'],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=15)
-    for name in ('paddle', 'paddleocr', 'faster_whisper', 'cv2', 'yaml', 'pypdfium2', 'tkinter'):
+    for name in RUNTIME_MODULES:
         if importlib.util.find_spec(name) is None:
             raise RuntimeError(f'内置 Python 缺少依赖 {name}；请使用完整部署包')
     probe = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(root / 'tools/runtime_probe.py'),

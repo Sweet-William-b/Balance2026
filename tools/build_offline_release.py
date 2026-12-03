@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ import sys
 import tempfile
 import zipfile
 
-from release_common import OCR_MODELS, digest, missing_assets, verify_manifest
+from release_common import OCR_MODELS, RUNTIME_MODULES, digest, missing_assets, verify_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = {'app-ui', 'engine', 'recognition-api', 'mobile_app', 'docs', 'tools'}
@@ -83,6 +84,9 @@ def assemble_python(destination: Path, crt: Path) -> dict:
     site = prefix / 'Lib/site-packages'
     if not (site / 'paddle').is_dir() or not (base / 'tcl').is_dir():
         raise ValueError('Builder must have project dependencies and the standard tkinter runtime')
+    missing = [name for name in RUNTIME_MODULES if importlib.util.find_spec(name) is None]
+    if missing:
+        raise ValueError('Builder is missing bundled runtime dependencies: ' + ', '.join(missing))
     destination.mkdir()
     for p in base.iterdir():
         if p.is_file() and (p.suffix.lower() in ('.exe', '.dll') or p.name == 'LICENSE.txt'):
