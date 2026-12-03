@@ -19,7 +19,7 @@ try {
     $info = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build.json') -Raw | ConvertFrom-Json
     $payload = Join-Path $PSScriptRoot 'app.zip'
     $apkFile = 'android/Balance2026-Android-test.apk'
-    $apk = Join-Path $PSScriptRoot $apkFile
+    $apk = Join-Path $PSScriptRoot 'B26.apk'
     if ($info.sha256 -notmatch '^[0-9a-f]{64}$' -or $info.apk -ne $apkFile -or
         !(Test-Path -LiteralPath $payload -PathType Leaf) -or !(Test-Path -LiteralPath $apk -PathType Leaf)) {
         throw '离线包文件缺失。请完整解压后再启动。'

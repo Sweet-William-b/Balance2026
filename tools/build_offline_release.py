@@ -139,7 +139,7 @@ def archive(root: Path) -> Path:
                       'max_relative_path': max(map(len, names))}
         with zipfile.ZipFile(target, 'x') as z:
             z.write(payload, 'app.zip')
-            z.write(root / apk, apk, compress_type=zipfile.ZIP_DEFLATED)
+            z.write(root / apk, 'B26.apk', compress_type=zipfile.ZIP_DEFLATED)
             z.write(root / '部署说明.md', '部署说明.md')
             boot = (root / 'tools/release_bootstrap.ps1').read_text('utf-8-sig')
             z.writestr('boot.ps1', boot.encode('utf-8-sig'))
